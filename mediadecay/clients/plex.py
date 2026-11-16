@@ -107,6 +107,44 @@ def remove_empty_collections() -> list[str]:
     return removed
 
 
+def sync_collection(section_title: str, collection_title: str, items, promote: bool = True):
+    """Make a library's collection contain exactly `items`.
+
+    Creates the collection (and promotes it to the home screens) when it is
+    missing and there is something to put in it, adds and removes only the
+    difference otherwise, and deletes it once nothing belongs in it. Only the
+    collection whose title matches exactly is touched. Returns (added, removed).
+    """
+    section = _server().library.section(section_title)
+    existing = [c for c in section.collections() if c.title == collection_title]
+    coll = existing[0] if existing else None
+    want = {i.ratingKey: i for i in items}
+
+    if not want:
+        if coll is None:
+            return 0, 0
+        removed = len(coll.items())
+        coll.delete()
+        return 0, removed
+
+    if coll is None:
+        coll = section.createCollection(collection_title, items=list(want.values()))
+        if promote:
+            hub = coll.visibility()
+            hub.promoteHome()
+            hub.promoteShared()
+        return len(want), 0
+
+    have = {i.ratingKey: i for i in coll.items()}
+    to_add = [i for k, i in want.items() if k not in have]
+    to_remove = [i for k, i in have.items() if k not in want]
+    if to_add:
+        coll.addItems(to_add)
+    if to_remove:
+        coll.removeItems(to_remove)
+    return len(to_add), len(to_remove)
+
+
 @_timed_lru_cache(seconds=120)
 def _get_system_accounts():
     return {a.id: a.name for a in _server().systemAccounts()}

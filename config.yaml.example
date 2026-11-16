@@ -59,6 +59,9 @@ maintenance:
   schedule: "03:00"
   log_file: /var/log/mediadecay.log
   remove_empty_collections: true
+  # Optional: show items awaiting a confirmation in a Plex collection with this
+  # name (on the home screen) until they are kept, snoozed, or deleted.
+  # leaving_soon_collection: "Leaving Soon"
   excluded_libraries:
     - "3D Movies"
 

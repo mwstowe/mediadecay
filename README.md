@@ -195,9 +195,20 @@ maintenance:
   schedule: "03:00"
   log_file: /var/log/mediadecay/mediadecay.log
   remove_empty_collections: true   # delete Plex collections that have no members
+  leaving_soon_collection: "Leaving Soon"   # optional; omit to turn off
   excluded_libraries:
     - "3D Movies"
 ```
+
+**Leaving Soon collection (optional).** When `leaving_soon_collection` is set,
+every item that is waiting on a confirmation (the email has gone out and nobody
+has responded) is placed in a Plex collection with that name, in its own
+library, and the collection is shown on the home screen for you and your shared
+users. Items drop out as soon as they are kept, snoozed, or deleted, and the
+collection is removed when nothing is pending. Items that a rule deletes
+without asking are not included. MediaDecay manages any collection in your
+libraries that has exactly this name, so pick one you do not use for other
+things.
 
 The database path defaults to `mediadecay.db` relative to the working
 directory. For a packaged install, set it explicitly:
