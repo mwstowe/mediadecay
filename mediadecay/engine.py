@@ -405,11 +405,15 @@ def activate_pending_rules() -> list[Rule]:
     return activated
 
 
-def find_manager(item) -> tuple[str, int | None]:
-    """Determine which application manages a Plex item."""
+def find_managers(item) -> list[tuple[str, str | int | None]]:
+    """Return every (manager, manager_id) that tracks a Plex item, best first.
+
+    An item can be tracked by more than one app (e.g. Sonarr and Medusa on the
+    same folder). Sorted by priority: medusa, sonarr, radarr.
+    """
     paths = plex.get_file_paths(item)
     if not paths:
-        return "none", None
+        return []
 
     managed = _get_managed_media_cache()
 
@@ -424,12 +428,15 @@ def find_manager(item) -> tuple[str, int | None]:
                 matches.append((m.manager, m.manager_id))
                 break
 
-    if not matches:
-        return "none", None
-
     priority = {"medusa": 0, "sonarr": 1, "radarr": 2}
     matches.sort(key=lambda x: priority.get(x[0], 99))
-    return matches[0]
+    return matches
+
+
+def find_manager(item) -> tuple[str, int | None]:
+    """Determine which application manages a Plex item (highest priority one)."""
+    matches = find_managers(item)
+    return matches[0] if matches else ("none", None)
 
 
 def resolve_rules(item, library_name: str) -> list[Rule]:
@@ -2050,6 +2057,55 @@ def _delete_direct(result: EvalResult) -> bool:
         log.warning(f"Could not remove files for {result.title}: {e}")
         return False
     return removed_any
+
+
+def delete_item_now(item, title: str, rating_key) -> tuple[bool, list[str]]:
+    """Delete one Plex item immediately, through every app that tracks it.
+
+    Used by the web UI's one-off delete actions. Managers are resolved with
+    find_managers (resolved-path matching), so a movie, whose Plex path is the
+    file while Radarr stores the folder, is still routed to Radarr. The first
+    manager removes the files; any others only drop their own entry. Items no
+    manager tracks are removed directly from disk. Ombi requests for the title
+    are cleaned up after a successful delete.
+
+    Returns (deleted, managers_used). `deleted` is False when nothing was
+    removed (for example a direct delete that was refused), so callers must not
+    log success or retire rules in that case.
+    """
+    managers = find_managers(item)
+    primary = managers[0] if managers else ("none", None)
+    result = EvalResult(title=title, rating_key=str(rating_key), action="delete",
+                        manager=primary[0], manager_id=primary[1])
+
+    files_removed = False
+    used: list[str] = []
+    for mgr, mid in managers:
+        delete_files = not files_removed
+        if mgr == "sonarr":
+            sonarr.delete_series(int(mid), delete_files=delete_files)
+        elif mgr == "radarr":
+            radarr.delete_movie(int(mid), delete_files=delete_files)
+        elif mgr == "medusa":
+            medusa.delete_show(str(mid), remove_files=delete_files)
+            if delete_files:
+                _delete_direct(result)  # best effort, as in execute_deletions
+        else:
+            continue
+        files_removed = True
+        used.append(mgr)
+
+    if used:
+        deleted = True
+    else:
+        deleted = _delete_direct(result)
+
+    if deleted:
+        try:
+            ombi.cleanup_for_title(title)
+        except Exception as e:
+            log.warning(f"Ombi cleanup failed for {title}: {e}")
+    return deleted, used
 
 
 def _delete_episode(result: EvalResult):
