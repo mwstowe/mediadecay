@@ -128,3 +128,66 @@ def test_route_does_not_log_success_when_nothing_deleted(db, web_client, monkeyp
     with db.readonly_session() as s:
         assert s.query(ActionLog).filter_by(media_title="The Electric House").count() == 0
         assert s.query(Rule).count() == 1, "rule must survive a delete that removed nothing"
+
+
+# --- open confirmations are closed when the item is deleted ---
+
+def _pending(db, key, **kw):
+    from datetime import timedelta
+
+    from mediadecay.models import PendingAction
+    with db.session_scope() as s:
+        s.add(PendingAction(
+            plex_rating_key=str(key), media_title=f"t{key}", token=f"tok{key}",
+            confirm_method="snooze", notified_at=datetime.now(timezone.utc),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+            notification_sent=True, **kw))
+
+
+def _cancelled(db):
+    from mediadecay.models import PendingAction
+    with db.readonly_session() as s:
+        return {p.plex_rating_key: p.cancelled for p in s.query(PendingAction).all()}
+
+
+def test_cancel_pending_for_item_only_touches_open_rows_for_that_item(db, engine_mod):
+    _pending(db, 1)
+    _pending(db, 2)
+    _pending(db, 3, confirmed=True)
+    with db.session_scope() as s:
+        assert engine_mod.cancel_pending_for_item(s, 1) == 1
+    assert _cancelled(db) == {"1": True, "2": False, "3": False}
+
+
+def test_immediate_delete_route_cancels_pending(db, engine_mod, web_client, monkeypatch):
+    from mediadecay.clients import plex as plex_client
+
+    class _Server:
+        def fetchItem(self, key):
+            return _Item()
+
+    monkeypatch.setattr(plex_client, "_server", lambda: _Server())
+    monkeypatch.setattr(plex_client, "scan_library", lambda name: None)
+    monkeypatch.setattr(engine_mod, "delete_item_now", lambda item, title, key: (True, ["radarr"]))
+    _pending(db, 7)
+    _pending(db, 8)
+
+    web_client.post("/immediate/delete/7", data={"csrf_token": web_client.csrf_token()})
+
+    assert _cancelled(db) == {"7": True, "8": False}
+
+
+def test_immediate_delete_route_leaves_pending_when_nothing_deleted(db, engine_mod, web_client, monkeypatch):
+    from mediadecay.clients import plex as plex_client
+
+    class _Server:
+        def fetchItem(self, key):
+            return _Item()
+
+    monkeypatch.setattr(plex_client, "_server", lambda: _Server())
+    monkeypatch.setattr(engine_mod, "delete_item_now", lambda item, title, key: (False, []))
+    _pending(db, 7)
+
+    web_client.post("/immediate/delete/7", data={"csrf_token": web_client.csrf_token()})
+
+    assert _cancelled(db) == {"7": False}

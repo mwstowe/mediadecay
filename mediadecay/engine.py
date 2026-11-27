@@ -2068,6 +2068,24 @@ def _delete_direct(result: EvalResult) -> bool:
     return removed_any
 
 
+def cancel_pending_for_item(session, rating_key) -> int:
+    """Close open confirmations for an item that has just been deleted.
+
+    Otherwise the pending action outlives the item and fails every night once
+    it expires. Returns how many were cancelled.
+    """
+    pending = session.execute(
+        select(PendingAction).where(
+            PendingAction.plex_rating_key == str(rating_key),
+            PendingAction.confirmed == False,  # noqa: E712
+            PendingAction.cancelled == False,  # noqa: E712
+        )
+    ).scalars().all()
+    for pa in pending:
+        pa.cancelled = True
+    return len(pending)
+
+
 def delete_item_now(item, title: str, rating_key) -> tuple[bool, list[str]]:
     """Delete one Plex item immediately, through every app that tracks it.
 

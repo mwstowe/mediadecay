@@ -724,7 +724,7 @@ def create_app() -> Flask:
     def browse_delete(library, rating_key):
         """Immediately delete an item from its manager (runs in background)."""
         from mediadecay.clients import plex as plex_client
-        from mediadecay.engine import delete_item_now
+        from mediadecay.engine import cancel_pending_for_item, delete_item_now
         server = plex_client._server()
         try:
             item = server.fetchItem(rating_key)
@@ -749,6 +749,7 @@ def create_app() -> Flask:
                     # Purge any rules targeting this item
                     for r in db.query(Rule).filter(Rule.plex_rating_key == str(rating_key)).all():
                         db.delete(r)
+                    cancel_pending_for_item(db, rating_key)
                 log.info(f"Immediate delete completed: {title} via {managers or 'direct'}")
             except Exception as e:
                 log.error(f"Background delete failed for {title}: {e}\n{traceback.format_exc()}")
@@ -922,7 +923,7 @@ def create_app() -> Flask:
     def immediate_delete(rating_key):
         """Immediately delete an item."""
         from mediadecay.clients import plex as plex_client
-        from mediadecay.engine import delete_item_now
+        from mediadecay.engine import cancel_pending_for_item, delete_item_now
         server = plex_client._server()
         item = server.fetchItem(rating_key)
         title = item.title
@@ -940,6 +941,7 @@ def create_app() -> Flask:
             # Purge any rules targeting this item
             for r in db.query(Rule).filter(Rule.plex_rating_key == str(rating_key)).all():
                 db.delete(r)
+            cancel_pending_for_item(db, rating_key)
             db.commit(); db.close()
             plex_client.scan_library(item.librarySectionTitle)
         except Exception as e:
