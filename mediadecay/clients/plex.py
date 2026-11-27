@@ -145,6 +145,89 @@ def sync_collection(section_title: str, collection_title: str, items, promote: b
     return len(to_add), len(to_remove)
 
 
+def apply_poster_banner(item, store_dir: str, render) -> dict | None:
+    """Replace `item`'s selected poster with a bannered copy.
+
+    The original image is saved under `store_dir` and `render(src, dst)` draws
+    the banner. Returns what is needed to undo it, or None if the item has no
+    selected poster. Plex keeps the original in the item's poster list.
+    """
+    import os
+    posters = item.posters()
+    selected = next((p for p in posters if p.selected), None)
+    if selected is None:
+        return None
+    was_locked = item.isLocked("thumb")
+    before = {p.ratingKey for p in posters}
+
+    server = _server()
+    os.makedirs(store_dir, exist_ok=True)
+    original_path = os.path.join(store_dir, f"{item.ratingKey}.jpg")
+    banner_path = os.path.join(store_dir, f"{item.ratingKey}.banner.jpg")
+    resp = server._session.get(server.url(item.thumb, includeToken=True), timeout=30)
+    resp.raise_for_status()
+    with open(original_path, "wb") as f:
+        f.write(resp.content)
+    try:
+        render(original_path, banner_path)
+        item.uploadPoster(filepath=banner_path)
+        new = [p for p in item.posters() if p.ratingKey not in before]
+        if not new:
+            raise RuntimeError("Plex did not list the uploaded banner poster")
+        item.setPoster(new[0])
+    except Exception:
+        # Plex may already have selected an uploaded banner; put the original back.
+        try:
+            item.setPoster(selected)
+        except Exception:
+            pass
+        _remove_quietly(original_path)
+        raise
+    finally:
+        _remove_quietly(banner_path)
+    return {
+        "original_poster_key": selected.ratingKey,
+        "banner_poster_key": new[0].ratingKey,
+        "original_path": original_path,
+        "was_locked": bool(was_locked),
+    }
+
+
+def revert_poster_banner(item, original_poster_key: str, banner_poster_key: str,
+                         original_path: str, was_locked: bool) -> bool:
+    """Put the original poster back. Returns False (changing nothing) when the
+    selected poster is no longer our banner, i.e. someone picked another one."""
+    import os
+    posters = item.posters()
+    selected = next((p for p in posters if p.selected), None)
+    if selected is None or selected.ratingKey != banner_poster_key:
+        return False
+    original = next((p for p in posters if p.ratingKey == original_poster_key), None)
+    if original is not None:
+        item.setPoster(original)
+    elif original_path and os.path.exists(original_path):
+        # Plex dropped the original from its list; re-upload our saved copy.
+        before = {p.ratingKey for p in posters}
+        item.uploadPoster(filepath=original_path)
+        new = [p for p in item.posters() if p.ratingKey not in before]
+        if not new:
+            raise RuntimeError("Plex did not list the re-uploaded original poster")
+        item.setPoster(new[0])
+    else:
+        raise RuntimeError("original poster is gone from Plex and no saved copy exists")
+    if not was_locked:
+        item.unlockPoster()
+    return True
+
+
+def _remove_quietly(path: str) -> None:
+    import os
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 @_timed_lru_cache(seconds=120)
 def _get_system_accounts():
     return {a.id: a.name for a in _server().systemAccounts()}

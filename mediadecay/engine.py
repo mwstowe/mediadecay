@@ -15,7 +15,9 @@ from sqlalchemy.orm import joinedload
 from mediadecay.clients import medusa, plex, radarr, sonarr, ombi
 from plexapi.exceptions import NotFound
 from mediadecay.db import session_scope, readonly_session
-from mediadecay.models import ActionLog, ManagedMedia, MoveState, PendingAction, Rule, Trigger
+from mediadecay.models import (
+    ActionLog, ManagedMedia, MoveState, PendingAction, PosterBanner, Rule, Trigger,
+)
 from mediadecay import notify
 
 log = logging.getLogger(__name__)
@@ -269,6 +271,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     # runs only; a dry run must not change Plex). No-op unless configured.
     if not dry_run:
         sync_leaving_soon_collections()
+        sync_leaving_soon_banners()
 
     return result
 
@@ -2447,6 +2450,121 @@ def sync_leaving_soon_collections() -> dict[str, tuple[int, int]]:
             return {}
 
 
+_banner_lock = threading.Lock()
+
+
+def _banner_store_dir() -> str:
+    import os
+    from mediadecay.config import get_config
+    db_path = get_config().get("database", {}).get("path", "mediadecay.db")
+    return os.path.join(os.path.dirname(os.path.abspath(db_path)), "posters")
+
+
+def sync_leaving_soon_banners() -> tuple[int, int]:
+    """Show a "Leaving Soon" bar on the poster of every item awaiting confirmation.
+
+    Opt-in via maintenance.leaving_soon_banner. For a pending item the poster of
+    the movie or show is replaced, along with each season's poster for a show.
+    Items that are no longer pending (kept, snoozed, cancelled, deleted) get
+    their original poster back. If the option is turned off, every banner is
+    removed. Reconciles against the poster_banners table, so any exit path from
+    "pending" is covered without hooking each one.
+
+    Fails safe: when Plex cannot be queried for a pending item, banners already
+    applied to it are left alone. Returns (applied, reverted).
+    """
+    import os
+    from mediadecay.banner import render_banner
+    from mediadecay.config import get_config
+    enabled = bool((get_config().get("maintenance", {}) or {}).get("leaving_soon_banner"))
+
+    with _banner_lock:
+        with readonly_session() as session:
+            have_rows = session.execute(select(PosterBanner.id).limit(1)).first() is not None
+        if not enabled and not have_rows:
+            return 0, 0
+
+        keys = []
+        if enabled:
+            with readonly_session() as session:
+                keys = [pa.plex_rating_key for pa in session.execute(
+                    select(PendingAction).where(
+                        PendingAction.confirmed == False,  # noqa: E712
+                        PendingAction.cancelled == False,  # noqa: E712
+                        PendingAction.notification_sent == True,  # noqa: E712
+                    )
+                ).scalars().all()]
+
+        server = plex._server()
+        targets: dict[str, tuple[str, object]] = {}  # target key -> (parent key, plex item)
+        protected: set[str] = set()  # pending keys we could not inspect
+        for key in keys:
+            try:
+                item = server.fetchItem(int(key))
+                found = [item]
+                if item.type == "show":
+                    found += item.seasons()
+            except NotFound:
+                continue
+            except Exception as e:
+                log.warning(f"Leaving Soon banner: could not inspect {key}: {e}")
+                protected.add(key)
+                continue
+            for t in found:
+                targets[str(t.ratingKey)] = (str(key), t)
+
+        applied = reverted = 0
+        store_dir = _banner_store_dir()
+
+        with readonly_session() as session:
+            existing = {r.target_key for r in session.execute(select(PosterBanner)).scalars()}
+        for target_key, (parent_key, item) in targets.items():
+            if target_key in existing:
+                continue
+            try:
+                info = plex.apply_poster_banner(item, store_dir, render_banner)
+            except Exception as e:
+                log.warning(f"Leaving Soon banner: could not apply to {item.title}: {e}")
+                continue
+            if info is None:
+                continue  # no poster to replace
+            with session_scope() as session:
+                session.add(PosterBanner(
+                    target_key=target_key, parent_key=parent_key,
+                    title=getattr(item, "title", target_key), **info))
+            applied += 1
+            log.info(f"Leaving Soon banner applied: {item.title}")
+
+        with readonly_session() as session:
+            stale = [(r.id, r.target_key, r.parent_key, r.title, r.original_poster_key,
+                      r.banner_poster_key, r.original_path, r.was_locked)
+                     for r in session.execute(select(PosterBanner)).scalars()
+                     if r.target_key not in targets and r.parent_key not in protected]
+        for row_id, target_key, _parent, title, orig_key, banner_key, path, locked in stale:
+            try:
+                try:
+                    item = server.fetchItem(int(target_key))
+                except NotFound:
+                    item = None  # gone from Plex; nothing to restore
+                if item is not None:
+                    if plex.revert_poster_banner(item, orig_key, banner_key, path, locked):
+                        reverted += 1
+                        log.info(f"Leaving Soon banner removed: {title}")
+                    else:
+                        log.info(f"Leaving Soon banner: poster for {title} was changed "
+                                 f"by someone else; leaving it as is")
+            except Exception as e:
+                log.warning(f"Leaving Soon banner: could not restore {title}, will retry: {e}")
+                continue
+            with session_scope() as session:
+                row = session.get(PosterBanner, row_id)
+                if row:
+                    session.delete(row)
+            if path and os.path.exists(path):
+                os.remove(path)
+        return applied, reverted
+
+
 def _sync_leaving_soon_async():
     """Best-effort background sync, so a kept item leaves the collection promptly."""
     def _run():
@@ -2454,6 +2572,10 @@ def _sync_leaving_soon_async():
             sync_leaving_soon_collections()
         except Exception as e:
             log.warning(f"Leaving Soon sync failed: {e}")
+        try:
+            sync_leaving_soon_banners()
+        except Exception as e:
+            log.warning(f"Leaving Soon banner sync failed: {e}")
     threading.Thread(target=_run, daemon=True).start()
 
 

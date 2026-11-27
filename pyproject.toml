@@ -19,6 +19,7 @@ dependencies = [
     "ruamel.yaml>=0.18",
     "bcrypt>=4.2.1",
     "cheroot>=11.1.2",
+    "pillow>=10.1",
 ]
 
 [project.optional-dependencies]

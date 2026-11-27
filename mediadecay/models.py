@@ -71,6 +71,25 @@ class PendingAction(Base):
     notification_sent: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class PosterBanner(Base):
+    """A Plex poster currently replaced by a "Leaving Soon" banner.
+
+    One row per poster target (a movie, a show, or a season). Holds what is
+    needed to put the original poster back.
+    """
+    __tablename__ = "poster_banners"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    target_key: Mapped[str] = mapped_column(String, unique=True)
+    parent_key: Mapped[str] = mapped_column(String)  # rating key of the pending item
+    title: Mapped[str] = mapped_column(String)
+    original_poster_key: Mapped[str] = mapped_column(String)
+    banner_poster_key: Mapped[str] = mapped_column(String)
+    original_path: Mapped[str] = mapped_column(String)
+    was_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class ActionLog(Base):
     __tablename__ = "action_log"
 

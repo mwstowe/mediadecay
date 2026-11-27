@@ -62,6 +62,9 @@ maintenance:
   # Optional: show items awaiting a confirmation in a Plex collection with this
   # name (on the home screen) until they are kept, snoozed, or deleted.
   # leaving_soon_collection: "Leaving Soon"
+  # Show a "LEAVING SOON" bar on the poster of items awaiting confirmation
+  # (and on each season of a show). Original posters are restored afterwards.
+  # leaving_soon_banner: true
   excluded_libraries:
     - "3D Movies"
 

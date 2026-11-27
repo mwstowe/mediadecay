@@ -196,6 +196,7 @@ maintenance:
   log_file: /var/log/mediadecay/mediadecay.log
   remove_empty_collections: true   # delete Plex collections that have no members
   leaving_soon_collection: "Leaving Soon"   # optional; omit to turn off
+  leaving_soon_banner: true                 # optional; omit to turn off
   excluded_libraries:
     - "3D Movies"
 ```
@@ -209,6 +210,18 @@ collection is removed when nothing is pending. Items that a rule deletes
 without asking are not included. MediaDecay manages any collection in your
 libraries that has exactly this name, so pick one you do not use for other
 things.
+
+**Leaving Soon banner (optional, independent of the collection).** When
+`leaving_soon_banner` is true, the poster of every item waiting on a
+confirmation gets a red "LEAVING SOON" bar along the bottom, and so does each
+season poster of a show. Nobody has to open a collection to see it. When the
+item is kept, snoozed, cancelled, or deleted, the original poster is selected
+again. Original images are saved in a `posters` folder next to the database
+until they are restored. Plex keeps every uploaded poster in an item's poster
+list, so each banner leaves one extra poster in the picker; MediaDecay does not
+delete it. If someone picks a different poster while the banner is up,
+MediaDecay leaves their choice alone. Turning the option off restores every
+banner on the next run.
 
 The database path defaults to `mediadecay.db` relative to the working
 directory. For a packaged install, set it explicitly:
