@@ -34,6 +34,12 @@ def _base() -> tuple[str, dict]:
     return cfg["url"].rstrip("/"), {"X-Api-Key": cfg["api_key"]}
 
 
+def invalidate_cache():
+    """Forget the cached series list so the next call asks Sonarr again."""
+    with _cache_lock:
+        _cache["series"] = None
+
+
 def get_all_series() -> list[dict]:
     now = time.time()
     with _cache_lock:

@@ -34,6 +34,12 @@ def _base() -> tuple[str, dict]:
     return cfg["url"].rstrip("/"), {"X-Api-Key": cfg["api_key"]}
 
 
+def invalidate_cache():
+    """Forget the cached movie list so the next call asks Radarr again."""
+    with _cache_lock:
+        _cache["movies"] = None
+
+
 def get_all_movies() -> list[dict]:
     now = time.time()
     with _cache_lock:

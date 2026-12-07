@@ -52,6 +52,12 @@ def _get(url, headers, verify=True):
     return requests.get(url, headers=headers, verify=verify, timeout=DEFAULT_TIMEOUT)
 
 
+def invalidate_cache():
+    """Forget the cached show list so the next call asks Medusa again."""
+    with _cache_lock:
+        _cache["shows"] = None
+
+
 def get_all_shows() -> list[dict]:
     now = time.time()
     with _cache_lock:

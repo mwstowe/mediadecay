@@ -24,6 +24,8 @@ class _Item:
 
 def _patch_common(engine_mod, monkeypatch, plex_paths):
     engine_mod._invalidate_managed_cache()
+    # These tests seed the stored list directly; never ask the real apps.
+    monkeypatch.setattr(engine_mod, "refresh_managed_media", lambda: True)
     monkeypatch.setattr(engine_mod.plex, "get_file_paths", lambda item: plex_paths)
     calls = {"radarr": [], "sonarr": [], "medusa": [], "direct": [], "ombi": []}
     monkeypatch.setattr(engine_mod.radarr, "delete_movie",

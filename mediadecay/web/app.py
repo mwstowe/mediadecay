@@ -795,6 +795,23 @@ def create_app() -> Flask:
         flash(f"Deletion of '{title}' started in background.", "info")
         return redirect(url_for("browse_library", library=library))
 
+    def _resolve_manager(item):
+        """The (manager, manager_id) that manages `item`, checked against the apps
+        right now rather than the list from the last maintenance run.
+
+        Returns None (after flashing why) when nothing manages it AND the apps
+        could not be asked: moving files on disk on that guess could leave an app
+        pointing at the old location.
+        """
+        from mediadecay.engine import find_managers_fresh
+        managers, verified = find_managers_fresh(item)
+        if not managers and not verified:
+            flash("Could not confirm whether Sonarr, Radarr or Medusa manage this item "
+                  "(one of them did not answer). Nothing was moved; try again shortly.",
+                  "error")
+            return None
+        return managers[0] if managers else ("none", None)
+
     def _validate_move_dest(dest):
         """Return True if dest is one of the server-known move destinations.
 
@@ -814,7 +831,7 @@ def create_app() -> Flask:
     def browse_move(library, rating_key):
         """Immediately move an item to another location (runs in background)."""
         from mediadecay.clients import plex as plex_client
-        from mediadecay.engine import find_manager, _do_move, EvalResult
+        from mediadecay.engine import _do_move, EvalResult
         dest = request.form.get("move_to", "")
         if not dest:
             return redirect(url_for("browse_item", library=library, rating_key=rating_key))
@@ -827,7 +844,10 @@ def create_app() -> Flask:
         except Exception as e:
             flash(f"Item not found: {e}", "error")
             return redirect(url_for("browse_library", library=library))
-        manager, manager_id = find_manager(item)
+        resolved = _resolve_manager(item)
+        if resolved is None:
+            return redirect(url_for("browse_library", library=library))
+        manager, manager_id = resolved
         title = item.title
 
         def _do_bg_move():
@@ -990,7 +1010,7 @@ def create_app() -> Flask:
         """Immediately move an item."""
         import time
         from mediadecay.clients import plex as plex_client
-        from mediadecay.engine import find_manager, _do_move, _wait_for, EvalResult
+        from mediadecay.engine import _do_move, _wait_for, EvalResult
         dest = request.form.get("move_to", "")
         if not dest:
             return redirect(url_for("rules_list"))
@@ -1006,7 +1026,10 @@ def create_app() -> Flask:
         else:
             watch_status = {"item": item.isWatched}
 
-        manager, manager_id = find_manager(item)
+        resolved = _resolve_manager(item)
+        if resolved is None:
+            return redirect(url_for("rules_list"))
+        manager, manager_id = resolved
         result = EvalResult(title=item.title, rating_key=str(rating_key), action="move",
                             manager=manager, manager_id=manager_id, move_to=dest)
         try:

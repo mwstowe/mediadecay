@@ -312,51 +312,88 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     return result
 
 
-def sync_managed_media():
-    """Refresh the managed_media cache from Sonarr, Radarr, and Medusa."""
+def refresh_managed_media() -> bool:
+    """Rebuild the stored list of managed media from Sonarr, Radarr and Medusa.
+
+    Quick enough to run before a one-off action, unlike the full nightly sync.
+    The list is otherwise only rebuilt by maintenance runs, so a show added since
+    the last run is unknown to it, and an item the apps do manage looks
+    unmanaged. Apps that are not configured are skipped. Returns True when the
+    list was rebuilt; on any failure the old list is kept and False is returned,
+    so callers can tell "nobody manages this" apart from "could not check".
+    """
+    from mediadecay.config import get_config
+    cfg = get_config()
     now = datetime.now(timezone.utc)
     new_entries = []
 
-    # Collect all data first — if any API fails, we keep the old cache
+    for client in (sonarr, radarr, medusa):  # the 60s client caches must not hide new items
+        client.invalidate_cache()
+
     try:
-        for s in sonarr.get_all_series():
-            new_entries.append(ManagedMedia(
-                title=s["title"], file_path=s["path"],
-                manager="sonarr", manager_id=s["id"], last_synced=now,
-            ))
+        if "sonarr" in cfg:
+            for s in sonarr.get_all_series():
+                new_entries.append(ManagedMedia(
+                    title=s["title"], file_path=s["path"],
+                    manager="sonarr", manager_id=s["id"], last_synced=now,
+                ))
     except Exception as e:
         log.warning(f"Failed to sync Sonarr: {e}")
-        return  # Abort — keep stale cache rather than partial
+        return False  # Abort — keep stale list rather than a partial one
 
     try:
-        for m in radarr.get_all_movies():
-            new_entries.append(ManagedMedia(
-                title=m["title"], file_path=m.get("path", ""),
-                manager="radarr", manager_id=m["id"], last_synced=now,
-            ))
+        if "radarr" in cfg:
+            for m in radarr.get_all_movies():
+                new_entries.append(ManagedMedia(
+                    title=m["title"], file_path=m.get("path", ""),
+                    manager="radarr", manager_id=m["id"], last_synced=now,
+                ))
     except Exception as e:
         log.warning(f"Failed to sync Radarr: {e}")
-        return
+        return False
 
     try:
-        for s in medusa.get_all_shows():
-            path = s.get("config", {}).get("location", s.get("location", ""))
-            slug = s.get("id", {}).get("slug", s.get("slug", ""))
-            new_entries.append(ManagedMedia(
-                title=s.get("title", ""), file_path=path,
-                manager="medusa", manager_id=slug, last_synced=now,
-            ))
+        if "medusa" in cfg:
+            for s in medusa.get_all_shows():
+                path = s.get("config", {}).get("location", s.get("location", ""))
+                slug = s.get("id", {}).get("slug", s.get("slug", ""))
+                new_entries.append(ManagedMedia(
+                    title=s.get("title", ""), file_path=path,
+                    manager="medusa", manager_id=slug, last_synced=now,
+                ))
     except Exception as e:
         log.warning(f"Failed to sync Medusa: {e}")
-        return
+        return False
 
-    # All data collected successfully — atomic swap using generation marker
-    with session_scope() as session:
-        # Delete old entries and insert new ones in a single transaction
-        session.query(ManagedMedia).delete()
-        for entry in new_entries:
-            session.add(entry)
+    # Everything was collected — swap old for new in a single transaction.
+    try:
+        with session_scope() as session:
+            session.query(ManagedMedia).delete()
+            for entry in new_entries:
+                session.add(entry)
+    except Exception as e:
+        log.warning(f"Could not store the managed media list: {e}")
+        return False
     _invalidate_managed_cache()
+    return True
+
+
+def find_managers_fresh(item) -> tuple[list[tuple[str, str | int | None]], bool]:
+    """find_managers after refreshing the list from the apps.
+
+    Returns (managers, verified). verified is False when the refresh failed, in
+    which case an empty result only means "not in the old list", not "unmanaged".
+    Callers about to act on an item directly (move or delete files themselves)
+    must not do so when the result is empty and not verified.
+    """
+    verified = refresh_managed_media()
+    return find_managers(item), verified
+
+
+def sync_managed_media():
+    """Refresh the managed list, then auto-approve Ombi requests for media in Plex."""
+    if not refresh_managed_media():
+        return  # keep the stale list rather than act on a partial one
 
     # Auto-approve Ombi requests for media that exists in Plex
     try:
@@ -2157,7 +2194,13 @@ def delete_item_now(item, title: str, rating_key) -> tuple[bool, list[str]]:
     removed (for example a direct delete that was refused), so callers must not
     log success or retire rules in that case.
     """
-    managers = find_managers(item)
+    managers, verified = find_managers_fresh(item)
+    if not managers and not verified:
+        # "Nobody manages it" could just mean the apps could not be asked. Deleting
+        # straight from disk on that guess could orphan an entry in an app.
+        log.error(f"Refusing to delete {title}: could not check Sonarr/Radarr/Medusa, "
+                  f"so it cannot be confirmed as unmanaged. Try again shortly.")
+        return False, []
     primary = managers[0] if managers else ("none", None)
     result = EvalResult(title=title, rating_key=str(rating_key), action="delete",
                         manager=primary[0], manager_id=primary[1])
