@@ -28,7 +28,7 @@ _ACTION_STYLES = {
     "confirm_expired_delete": ("Deleted (confirmation expired)", "tag-delete"),
     "show_removed_ended": ("Show removed (ended)", "tag-delete"),
     "move": ("Moved", "tag-move"),
-    "confirm_cancelled": ("Kept (watching started)", "tag-keep"),
+    "confirm_cancelled": ("Kept (confirmation cancelled)", "tag-keep"),
     "show_kept_ongoing": ("Kept (show ongoing)", "tag-keep"),
     "rule_retired": ("Rule retired", "tag-muted"),
     "rule_orphaned": ("Rule retired (target gone)", "tag-muted"),

@@ -2445,6 +2445,42 @@ def _confirmation_expired(pa: PendingAction, now: datetime) -> bool:
     return now.date() >= expires.astimezone(timezone.utc).date()
 
 
+def _is_watched(item, users: list[str]) -> bool:
+    """Whether `item` counts as watched for a rule's users.
+
+    A show counts as watched while at least one of its episodes is.
+    """
+    if hasattr(item, "episodes"):
+        return any(_is_watched(ep, users) for ep in item.episodes())
+    if "any" in users:
+        return bool(item.isWatched)
+    return bool(plex.is_watched_by(item, users)[0])
+
+
+def _unwatched_since_notice(session, pa: PendingAction) -> bool:
+    """True when a confirmation raised by a "watched" trigger no longer applies
+    because the item has been marked unwatched in Plex.
+
+    Marking it unwatched through the link in the email cancels the confirmation,
+    and doing it in Plex must too. Only "watched" triggers are considered: the
+    link is only offered for them, and unwatching says nothing about inactivity
+    or age. If Plex cannot say (error, item gone) this returns False, so nothing
+    is cancelled on a guess.
+    """
+    if not pa.trigger_id:
+        return False
+    trigger = session.get(Trigger, pa.trigger_id)
+    if trigger is None or trigger.type != "watched":
+        return False
+    rule = session.get(Rule, pa.rule_id) if pa.rule_id else None
+    users = [u.strip() for u in (rule.watched_by if rule else "any").split(",") if u.strip()]
+    try:
+        item = plex._server().fetchItem(int(pa.plex_rating_key))
+        return not _is_watched(item, users or ["any"])
+    except Exception:
+        return False
+
+
 def process_pending_actions(dry_run: bool = False) -> list[ExpiredDeletion]:
     """Check pending actions: cancel if user intervened, delete if expired.
 
@@ -2471,6 +2507,9 @@ def process_pending_actions(dry_run: bool = False) -> list[ExpiredDeletion]:
                 continue
 
             if _user_cancelled_via_plex(pa):
+                if dry_run:
+                    log.info(f"[DRY RUN] Would cancel (user activity): {pa.media_title}")
+                    continue
                 pa.cancelled = True
                 # Snooze the trigger
                 if pa.trigger_id:
@@ -2483,6 +2522,20 @@ def process_pending_actions(dry_run: bool = False) -> list[ExpiredDeletion]:
                     media_title=pa.media_title, plex_rating_key=pa.plex_rating_key,
                     rule_id=pa.rule_id, action_taken="confirm_cancelled",
                     details=json.dumps({"method": pa.confirm_method}),
+                ))
+                continue
+
+            if _unwatched_since_notice(session, pa):
+                if dry_run:
+                    log.info(f"[DRY RUN] Would cancel (marked unwatched in Plex): {pa.media_title}")
+                    continue
+                pa.cancelled = True
+                log.info(f"Pending deletion cancelled, item marked unwatched in Plex: {pa.media_title}")
+                _send_kept_notification(pa, "marked as unwatched in Plex")
+                session.add(ActionLog(
+                    media_title=pa.media_title, plex_rating_key=pa.plex_rating_key,
+                    rule_id=pa.rule_id, action_taken="confirm_cancelled",
+                    details=json.dumps({"reason": "marked unwatched in Plex"}),
                 ))
                 continue
 

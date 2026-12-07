@@ -83,6 +83,12 @@ Available keep methods (depends on trigger type):
 
 Confirmation emails include clickable links and an explicit deletion date.
 
+For "After watched" confirmations, marking the item unwatched directly in Plex has the
+same effect as the email link: at the next maintenance run the confirmation is cancelled,
+the "kept" email is sent, and the item is not deleted. For a show this applies once none
+of its episodes are watched any more. If Plex cannot be reached at that moment, nothing is
+cancelled.
+
 ### Move Feature
 
 Moves relocate media between libraries or managers:
