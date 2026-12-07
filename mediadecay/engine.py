@@ -268,7 +268,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
       6. Process pending confirmations (cancel/expire)
       7. If live: execute deletions, then moves
       8. Clean up orphaned rules
-      9. If live: refresh the optional "Leaving Soon" Plex collection
+      9. If live: refresh the optional "Leaving Soon" poster banner
 
     When dry_run is True, no destructive work (deletions/moves) is performed,
     but evaluation, pending-confirmation processing (report-only), and
@@ -303,10 +303,9 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     # 8. Always clean up orphaned rules.
     result.orphaned_rules = cleanup_orphaned_rules()
 
-    # 9. Reflect pending confirmations in the Plex "Leaving Soon" collection (live
-    # runs only; a dry run must not change Plex). No-op unless configured.
+    # 9. Reflect pending confirmations in the optional "Leaving Soon" poster banner
+    # (live runs only; a dry run must not change Plex). No-op unless configured.
     if not dry_run:
-        sync_leaving_soon_collections()
         sync_leaving_soon_banners()
 
     return result
@@ -2562,59 +2561,6 @@ def process_pending_actions(dry_run: bool = False) -> list[ExpiredDeletion]:
     return expired_deletions
 
 
-_leaving_soon_lock = threading.Lock()
-
-
-def sync_leaving_soon_collections() -> dict[str, tuple[int, int]]:
-    """Mirror items awaiting a confirmation into a "Leaving Soon" Plex collection.
-
-    Opt-in: does nothing unless maintenance.leaving_soon_collection is set to a
-    collection name. Every library gets (or loses) a collection with that name so
-    it holds exactly the items whose confirmation is pending, notified, and not
-    yet resolved. Items that were kept, snoozed, or deleted drop out.
-
-    Fails safe: if Plex cannot be queried for a pending item, nothing is changed,
-    since treating a transient error as "no longer pending" would pull items out
-    of the collection. Returns {library: (added, removed)}.
-    """
-    from mediadecay.config import get_config
-    title = (get_config().get("maintenance", {}) or {}).get("leaving_soon_collection")
-    if not title:
-        return {}
-
-    with _leaving_soon_lock:
-        with readonly_session() as session:
-            keys = [pa.plex_rating_key for pa in session.execute(
-                select(PendingAction).where(
-                    PendingAction.confirmed == False,  # noqa: E712
-                    PendingAction.cancelled == False,  # noqa: E712
-                    PendingAction.notification_sent == True,  # noqa: E712
-                )
-            ).scalars().all()]
-
-        try:
-            server = plex._server()
-            libraries = [n for n, t in plex.get_libraries() if t in ("show", "movie")]
-            by_library: dict[str, list] = {name: [] for name in libraries}
-            for key in keys:
-                try:
-                    item = server.fetchItem(int(key))
-                except NotFound:
-                    continue  # already gone from Plex
-                by_library.setdefault(item.librarySectionTitle, []).append(item)
-
-            summary = {}
-            for name, items in by_library.items():
-                added, removed = plex.sync_collection(name, title, items)
-                if added or removed:
-                    summary[name] = (added, removed)
-                    log.info(f"'{title}' collection in {name}: +{added} -{removed}")
-            return summary
-        except Exception as e:
-            log.warning(f"Leaving Soon collection sync skipped: {e}")
-            return {}
-
-
 _banner_lock = threading.Lock()
 
 
@@ -2731,12 +2677,8 @@ def sync_leaving_soon_banners() -> tuple[int, int]:
 
 
 def _sync_leaving_soon_async():
-    """Best-effort background sync, so a kept item leaves the collection promptly."""
+    """Best-effort background sync, so a kept item loses its banner promptly."""
     def _run():
-        try:
-            sync_leaving_soon_collections()
-        except Exception as e:
-            log.warning(f"Leaving Soon sync failed: {e}")
         try:
             sync_leaving_soon_banners()
         except Exception as e:
@@ -2813,7 +2755,7 @@ def cancel_pending_by_token(token: str, action: str = "snooze") -> bool:
         actions_desc = {"snooze": "snoozed (timer reset)", "disable": "trigger disabled permanently", "unwatched": "marked as unwatched"}
         _send_kept_notification(pa, actions_desc.get(action, action))
 
-    # The item is no longer leaving; reflect that in the Plex collection now
+    # The item is no longer leaving; take its banner off now
     # instead of waiting for the next maintenance run.
     _sync_leaving_soon_async()
     return True

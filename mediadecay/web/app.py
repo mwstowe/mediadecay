@@ -81,7 +81,6 @@ _CONFIG_SCHEMA = [
     ("maintenance", "dry_run", "Dry run (preview only, no deletions)", "bool", False),
     ("maintenance", "schedule", "Daily schedule (HH:MM)", "text", False),
     ("maintenance", "remove_empty_collections", "Remove empty Plex collections", "bool", False),
-    ("maintenance", "leaving_soon_collection", "Leaving Soon collection name (blank = off)", "text", False),
     ("maintenance", "leaving_soon_banner", "Show a Leaving Soon bar on posters", "bool", False),
     ("maintenance", "log_file", "Log file path", "text", False),
 ]
