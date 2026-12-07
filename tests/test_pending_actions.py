@@ -78,7 +78,7 @@ def test_dry_run_performs_no_deletions(db, engine_mod, monkeypatch):
     result = engine_mod.process_pending_actions(dry_run=True)
 
     # Reported as would-delete, but NO destructive call happened...
-    assert "Old Movie" in result
+    assert [e.title for e in result] == ["Old Movie"]
     assert rec.calls == [], f"dry run must not delete, got {rec.calls}"
     # ...and the pending action stays unconfirmed for a real run.
     with db.readonly_session() as s:
@@ -93,7 +93,7 @@ def test_live_expired_deletes_and_marks_confirmed(db, engine_mod, monkeypatch):
 
     result = engine_mod.process_pending_actions(dry_run=False)
 
-    assert "Old Movie" in result
+    assert [e.title for e in result] == ["Old Movie"]
     names = [c[0] for c in rec.calls]
     assert "sonarr.delete_series" in names
     # delete_files=True must be passed
@@ -117,7 +117,7 @@ def test_failed_delete_leaves_unconfirmed_for_retry(db, engine_mod, monkeypatch)
     result = engine_mod.process_pending_actions(dry_run=False)
 
     # Delete failed -> not reported as deleted, and left unconfirmed to retry.
-    assert "Old Movie" not in result
+    assert result == []
     with db.readonly_session() as s:
         pa = s.query(PendingAction).one()
         assert pa.confirmed is False

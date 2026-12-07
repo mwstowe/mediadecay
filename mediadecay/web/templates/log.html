@@ -10,7 +10,7 @@
   <tr>
     <td>{{ log.timestamp.strftime('%Y-%m-%d %H:%M') }}</td>
     <td>{{ log.media_title }}</td>
-    <td><span class="tag-{{ log.action_taken }}">{{ log.action_taken }}</span></td>
+    <td><span class="{{ log.action_taken | action_class }}">{{ log.action_taken | action_label(log.dry_run) }}</span></td>
     <td>{{ "Yes" if log.dry_run else "No" }}</td>
     <td style="font-size:0.85rem;color:#aaa;">{{ log.details | format_details }}</td>
   </tr>

@@ -69,7 +69,7 @@ When a trigger is set to "Confirm first":
 
 1. Media becomes eligible per the trigger condition
 2. An email is sent to the configured user(s) with available keep methods
-3. The system waits N days for a response
+3. The system waits N days for a response. The deadline is a calendar date: the item is deleted at the first maintenance run on that date (the email states it)
 4. **If the user acts** → deletion/move is cancelled, a "kept" confirmation email is sent
 5. **If no response** → action proceeds
 

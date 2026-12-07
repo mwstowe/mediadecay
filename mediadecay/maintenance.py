@@ -6,13 +6,13 @@ import sys
 
 from mediadecay.config import load_config, get_config
 from mediadecay.db import init_db
-from mediadecay.engine import EngineReport, run_maintenance_cycle
+from mediadecay.engine import EngineReport, human_size, recovered_bytes, run_maintenance_cycle
 from mediadecay import notify
 
 log = logging.getLogger("mediadecay")
 
 
-def _format_report(report: EngineReport, dry_run: bool) -> str:
+def _format_report(report: EngineReport, dry_run: bool, expired=()) -> str:
     lines = []
     mode = "DRY RUN" if dry_run else "LIVE"
     lines.append(f"=== MediaDecay Maintenance [{mode}] ===\n")
@@ -21,9 +21,22 @@ def _format_report(report: EngineReport, dry_run: bool) -> str:
     if deletions:
         lines.append(f"Deletions ({len(deletions)}):")
         for r in deletions:
-            lines.append(f"  - {r.title} [{r.manager}] — {r.reason}")
+            size = f" ({human_size(r.file_size)})" if r.file_size else ""
+            lines.append(f"  - {r.title} [{r.manager}]{size} — {r.reason}")
     else:
         lines.append("No deletions.")
+
+    if expired:
+        lines.append(f"\nDeleted after confirmation expired ({len(expired)}):")
+        for e in expired:
+            size = human_size(e.size) if e.size else "size unknown"
+            lines.append(f"  - {e.title} ({size})")
+
+    total, unknown = recovered_bytes(deletions, expired)
+    if total:
+        label = "Space that would be recovered" if dry_run else "Total space recovered"
+        note = " (at least; some sizes unknown)" if unknown else ""
+        lines.append(f"\n{label}: {human_size(total)}{note}")
 
     if report.orphans:
         lines.append(f"\nOrphans detected ({len(report.orphans)}):")
@@ -81,7 +94,7 @@ def main():
         report = outcome.report
 
         # Report
-        summary = _format_report(report, dry_run)
+        summary = _format_report(report, dry_run, outcome.expired_deletions)
         log.info(summary)
 
         # Notify

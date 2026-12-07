@@ -20,6 +20,34 @@ from sqlalchemy.orm import joinedload
 log = logging.getLogger(__name__)
 
 
+# How action-log entries are shown: stored action name -> (label, CSS class).
+# The stored names stay as they are so existing history remains valid; only the
+# display is mapped.
+_ACTION_STYLES = {
+    "delete": ("Deleted", "tag-delete"),
+    "confirm_expired_delete": ("Deleted (confirmation expired)", "tag-delete"),
+    "show_removed_ended": ("Show removed (ended)", "tag-delete"),
+    "move": ("Moved", "tag-move"),
+    "confirm_cancelled": ("Kept (watching started)", "tag-keep"),
+    "show_kept_ongoing": ("Kept (show ongoing)", "tag-keep"),
+    "rule_retired": ("Rule retired", "tag-muted"),
+    "rule_orphaned": ("Rule retired (target gone)", "tag-muted"),
+    "keep": ("Keep", "tag-keep"),
+    "orphan": ("Orphan", "tag-orphan"),
+}
+
+
+def action_label(action, dry_run=False):
+    """Readable label for a log action; previews are marked as such."""
+    label = _ACTION_STYLES.get(action, (str(action).replace("_", " ").capitalize(), ""))[0]
+    return f"{label} (preview)" if dry_run else label
+
+
+def action_class(action):
+    """CSS class for a log action; unknown actions get a neutral style."""
+    return _ACTION_STYLES.get(action, ("", "tag-muted"))[1]
+
+
 def _int_or(value, default):
     """Parse an int from form input, returning default on empty/invalid input."""
     try:
@@ -235,6 +263,9 @@ def create_app() -> Flask:
             value /= 1024
         return f"{value:.1f} PB"
 
+    app.add_template_filter(action_label, "action_label")
+    app.add_template_filter(action_class, "action_class")
+
     @app.template_filter("format_details")
     def format_details(value):
         if not value:
@@ -246,7 +277,12 @@ def create_app() -> Flask:
             if "reason" in data:
                 parts.append(data["reason"])
             if "manager" in data:
-                parts.append(f"via {data['manager']}")
+                parts.append("directly from disk" if data["manager"] == "none"
+                             else f"via {data['manager']}")
+            if "size" in data:
+                parts.append(humansize(data["size"]) if data["size"] else "size unknown")
+            if "expired" in data:
+                parts.append(f"notice expired {data['expired']}")
             if "move_to" in data:
                 parts.append(f"→ {data['move_to']}")
             if "scope" in data:

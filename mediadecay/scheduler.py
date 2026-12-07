@@ -40,6 +40,80 @@ def _run_loop(app, schedule_time):
             _run_maintenance()
 
 
+def format_summary(outcome, dry_run: bool) -> tuple[str, bool]:
+    """Build the maintenance report text. Returns (summary, has_news).
+
+    has_news is False when nothing happened, so no email needs to be sent.
+    """
+    from mediadecay.engine import human_size, recovered_bytes
+
+    report = outcome.report
+    deletions = [r for r in report.results if r.action == "delete"]
+    moves = [r for r in report.results if r.action == "move"]
+    pending = [r for r in report.results if r.action == "pending_confirm"]
+    expired = outcome.expired_deletions
+    orphaned_rules = outcome.orphaned_rules
+    activated = outcome.activated_rules
+
+    lines = []
+    mode = "DRY RUN" if dry_run else "LIVE"
+    lines.append(f"MediaDecay Maintenance [{mode}]\n")
+
+    if deletions:
+        lines.append(f"Deleted ({len(deletions)}):")
+        for r in deletions:
+            size = f" ({human_size(r.file_size)})" if r.file_size else ""
+            lines.append(f"  • {r.title}{size}")
+    else:
+        lines.append("No deletions.")
+
+    if expired:
+        lines.append(f"\nDeleted after confirmation expired ({len(expired)}):")
+        for e in expired:
+            size = human_size(e.size) if e.size else "size unknown"
+            lines.append(f"  • {e.title} ({size})")
+
+    total, unknown = recovered_bytes(deletions, expired)
+    if total:
+        label = "Space that would be recovered" if dry_run else "Total space recovered"
+        note = " (at least; some sizes unknown)" if unknown else ""
+        lines.append(f"\n{label}: {human_size(total)}{note}")
+
+    if pending:
+        lines.append(f"\nNotifications sent ({len(pending)}):")
+        for r in pending:
+            lines.append(f"  • {r.title}")
+
+    if moves:
+        lines.append(f"\nMoved ({len(moves)}):")
+        for r in moves:
+            lines.append(f"  • {r.title} → {r.move_to}")
+
+    if orphaned_rules:
+        lines.append(f"\nOrphaned rules cleaned up ({len(orphaned_rules)}):")
+        for r in orphaned_rules:
+            lines.append(f"  • {r.media_title}")
+
+    if activated:
+        lines.append(f"\nPending rules activated ({len(activated)}):")
+        for r in activated:
+            lines.append(f"  • {r.media_title} ({r.external_id})")
+
+    if report.removed_collections:
+        lines.append(f"\nEmpty collections removed ({len(report.removed_collections)}):")
+        for c in report.removed_collections:
+            lines.append(f"  • {c}")
+
+    if report.errors:
+        lines.append(f"\nErrors ({len(report.errors)}):")
+        for e in report.errors:
+            lines.append(f"  • {e}")
+
+    has_news = bool(deletions or moves or pending or orphaned_rules or expired
+                    or activated or report.removed_collections or report.errors)
+    return "\n".join(lines), has_news
+
+
 def _run_maintenance():
     from mediadecay.config import get_config
     from mediadecay.engine import (
@@ -76,69 +150,8 @@ def _run_maintenance():
 
         # Single shared run sequence (same path as CLI and web UI).
         outcome = run_maintenance_cycle(dry_run=dry_run)
-        report = outcome.report
-        activated = outcome.activated_rules
-        expired_deletions = outcome.expired_deletions
-        orphaned_rules = outcome.orphaned_rules
 
-        deletions = [r for r in report.results if r.action == "delete"]
-        moves = [r for r in report.results if r.action == "move"]
-        pending = [r for r in report.results if r.action == "pending_confirm"]
-        total_bytes = sum(r.file_size for r in deletions)
-
-        lines = []
-        mode = "DRY RUN" if dry_run else "LIVE"
-        lines.append(f"MediaDecay Maintenance [{mode}]\n")
-
-        if deletions:
-            def _human(b):
-                for u in ("B", "KB", "MB", "GB", "TB"):
-                    if abs(b) < 1024:
-                        return f"{b:.1f} {u}"
-                    b /= 1024
-                return f"{b:.1f} PB"
-            lines.append(f"Deleted ({len(deletions)}) — {_human(total_bytes)} recovered:")
-            for r in deletions:
-                lines.append(f"  • {r.title}")
-        else:
-            lines.append("No deletions.")
-
-        if expired_deletions:
-            lines.append(f"\nDeleted after confirmation expired ({len(expired_deletions)}):")
-            for title in expired_deletions:
-                lines.append(f"  • {title}")
-
-        if pending:
-            lines.append(f"\nNotifications sent ({len(pending)}):")
-            for r in pending:
-                lines.append(f"  • {r.title}")
-
-        if moves:
-            lines.append(f"\nMoved ({len(moves)}):")
-            for r in moves:
-                lines.append(f"  • {r.title} → {r.move_to}")
-
-        if orphaned_rules:
-            lines.append(f"\nOrphaned rules cleaned up ({len(orphaned_rules)}):")
-            for r in orphaned_rules:
-                lines.append(f"  • {r.media_title}")
-
-        if activated:
-            lines.append(f"\nPending rules activated ({len(activated)}):")
-            for r in activated:
-                lines.append(f"  • {r.media_title} ({r.external_id})")
-
-        if report.removed_collections:
-            lines.append(f"\nEmpty collections removed ({len(report.removed_collections)}):")
-            for c in report.removed_collections:
-                lines.append(f"  • {c}")
-
-        if report.errors:
-            lines.append(f"\nErrors ({len(report.errors)}):")
-            for e in report.errors:
-                lines.append(f"  • {e}")
-
-        summary = "\n".join(lines)
+        summary, has_news = format_summary(outcome, dry_run)
         log.info(summary)
 
         # Record successful completion
@@ -151,7 +164,7 @@ def _run_maintenance():
                     run.summary = summary[:4000]
 
         # Only send email if there's something to report
-        if deletions or moves or pending or orphaned_rules or expired_deletions or activated or report.removed_collections or report.errors:
+        if has_news:
             notify.send("MediaDecay Maintenance", summary)
     except Exception as e:
         log.error(f"Maintenance failed: {e}")

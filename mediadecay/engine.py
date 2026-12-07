@@ -204,6 +204,42 @@ class EngineReport:
 
 
 @dataclass
+class ExpiredDeletion:
+    """An item deleted (or, in a dry run, due to be deleted) because its
+    confirmation period ran out."""
+    title: str
+    size: int | None = None  # bytes; None when it could not be determined
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def recovered_bytes(deletions, expired) -> tuple[int, bool]:
+    """Total bytes across rule-driven and expired deletions.
+
+    Returns (total, any_size_unknown) so a report can say when the total is a
+    lower bound rather than silently under-reporting.
+    """
+    total, unknown = 0, False
+    for d in deletions:
+        if d.file_size:
+            total += d.file_size
+        else:
+            unknown = True
+    for e in expired:
+        if e.size:
+            total += e.size
+        else:
+            unknown = True
+    return total, unknown
+
+
+@dataclass
 class MaintenanceResult:
     """Everything a caller needs to report on a completed maintenance cycle."""
     report: EngineReport = field(default_factory=EngineReport)
@@ -961,6 +997,31 @@ def run_orphan_scan() -> list[EvalResult]:
     return orphans
 
 
+def _retire_show_rule(session, rule_id, reason: str) -> bool:
+    """Retire a show-scoped rule whose media has just been deleted.
+
+    Cancels any other pending confirmations for the rule, records the retirement
+    in the action log, and deletes the rule. Library-scoped rules apply broadly
+    and are never retired here. Returns True if a rule was retired.
+    """
+    if not rule_id:
+        return False
+    rule = session.get(Rule, rule_id)
+    if rule is None or rule.scope != "show":
+        return False
+    session.query(PendingAction).filter_by(
+        rule_id=rule.id, confirmed=False, cancelled=False
+    ).update({"cancelled": True})
+    session.add(ActionLog(
+        media_title=rule.media_title or f"rule #{rule.id}",
+        plex_rating_key=rule.plex_rating_key, rule_id=rule.id,
+        action_taken="rule_retired", details=json.dumps({"reason": reason}),
+    ))
+    log.info(f"Retiring rule #{rule.id} ({rule.media_title}) - {reason}")
+    session.delete(rule)
+    return True
+
+
 def execute_deletions(report: EngineReport):
     """Actually perform deletions for items marked 'delete' in the report."""
     rules_to_delete = set()
@@ -1058,11 +1119,7 @@ def execute_deletions(report: EngineReport):
     if rules_to_delete:
         with session_scope() as session:
             for rule_id in rules_to_delete:
-                rule = session.get(Rule, rule_id)
-                if rule:
-                    session.query(PendingAction).filter_by(rule_id=rule.id, confirmed=False, cancelled=False).update({"cancelled": True})
-                    log.info(f"Retiring rule #{rule.id} ({rule.media_title}) — media deleted")
-                    session.delete(rule)
+                _retire_show_rule(session, rule_id, "media deleted")
 
     if any(r.action == "delete" for r in report.results):
         try:
@@ -2273,7 +2330,7 @@ def _send_confirmation_email(rule: Rule, trigger: Trigger | None, title: str, to
         else:
             lines.append("  • Start watching any episode (playback cancels deletion)")
 
-    lines.append(f"\nIf you do nothing, it will be deleted after {(datetime.now(timezone.utc) + timedelta(days=confirm_days)).strftime('%B %d, %Y')}.")
+    lines.append(f"\nIf you do nothing, it will be deleted during the scheduled maintenance run on {(datetime.now(timezone.utc) + timedelta(days=confirm_days)).strftime('%B %d, %Y')}.")
 
     body = "\n".join(lines)
     subject = f"MediaDecay: {title} scheduled for deletion"
@@ -2319,14 +2376,43 @@ def _send_kept_notification(pa: PendingAction, action_taken: str):
         log.warning(f"Failed to send 'kept' notification for {pa.media_title}: {e}")
 
 
-def process_pending_actions(dry_run: bool = False):
-    """Check pending actions: cancel if user intervened, delete if expired. Returns list of deleted titles.
+def _item_size(item) -> int | None:
+    """Size in bytes of an item's files, or None when it cannot be determined.
 
-    When dry_run is True, expired confirmations are reported but NO deletion is performed
-    and the pending action is left unconfirmed so it will be acted on in a real run.
+    Must be called before the files are deleted. A zero size means the files
+    could not be found, which is reported as unknown rather than "0 B".
+    """
+    try:
+        return plex.get_file_size(item) or None
+    except Exception:
+        return None
+
+
+def _confirmation_expired(pa: PendingAction, now: datetime) -> bool:
+    """True once the confirmation period has run out.
+
+    Compared by calendar date (UTC), not by the exact timestamp. The notice goes
+    out a minute or so into a nightly run and that run is the only moment the
+    expiry is checked, so an exact comparison lands seconds short of the
+    deadline and costs an extra day. By date, a 7 day period ends at the run
+    seven days later.
+    """
+    expires = pa.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return now.date() >= expires.astimezone(timezone.utc).date()
+
+
+def process_pending_actions(dry_run: bool = False) -> list[ExpiredDeletion]:
+    """Check pending actions: cancel if user intervened, delete if expired.
+
+    Returns an ExpiredDeletion (title and size in bytes, if known) for each item
+    deleted. When dry_run is True, expired confirmations are reported but NO
+    deletion is performed and the pending action is left unconfirmed so it will
+    be acted on in a real run.
     """
     now = datetime.now(timezone.utc)
-    expired_deletions = []
+    expired_deletions: list[ExpiredDeletion] = []
 
     with session_scope() as session:
         pending = session.execute(
@@ -2358,10 +2444,20 @@ def process_pending_actions(dry_run: bool = False):
                 ))
                 continue
 
-            if now >= pa.expires_at.replace(tzinfo=timezone.utc):
+            if _confirmation_expired(pa, now):
+                # Look the item up once: it gives the managing app and, before
+                # anything is deleted, the size of what is about to go.
+                manager, manager_id, size = "none", None, None
+                try:
+                    item = plex._server().fetchItem(int(pa.plex_rating_key))
+                    manager, manager_id = find_manager(item)
+                    size = _item_size(item)
+                except Exception:
+                    pass
+
                 if dry_run:
                     log.info(f"[DRY RUN] Confirmation expired, would delete: {pa.media_title}")
-                    expired_deletions.append(pa.media_title)
+                    expired_deletions.append(ExpiredDeletion(pa.media_title, size))
                     # Leave pa unconfirmed so a real run performs the deletion.
                     continue
 
@@ -2370,14 +2466,6 @@ def process_pending_actions(dry_run: bool = False):
                 # so a failed delete is retried on the next run rather than being
                 # recorded as done while the files still exist on disk.
                 try:
-                    manager, manager_id = "none", None
-                    # Find the manager for this item
-                    try:
-                        server = plex._server()
-                        item = server.fetchItem(int(pa.plex_rating_key))
-                        manager, manager_id = find_manager(item)
-                    except Exception:
-                        pass
                     result = EvalResult(
                         title=pa.media_title, rating_key=pa.plex_rating_key,
                         action="delete", manager=manager, manager_id=manager_id,
@@ -2404,13 +2492,29 @@ def process_pending_actions(dry_run: bool = False):
                     session.add(ActionLog(
                         media_title=pa.media_title, plex_rating_key=pa.plex_rating_key,
                         rule_id=pa.rule_id, action_taken="confirm_expired_delete",
-                        details=json.dumps({"method": pa.confirm_method}),
+                        details=json.dumps({
+                            "manager": manager, "size": size,
+                            "expired": pa.expires_at.strftime("%Y-%m-%d"),
+                        }),
                     ))
-                    expired_deletions.append(pa.media_title)
+                    expired_deletions.append(ExpiredDeletion(pa.media_title, size))
                     log.info(f"Deleted after confirmation expired: {pa.media_title}")
                 except Exception as e:
                     # Leave pa unconfirmed so the deletion is retried next run.
                     log.error(f"Failed to delete {pa.media_title} after confirmation: {e}")
+                    continue
+
+                # The media is gone, so retire its show-scoped rule now, as a
+                # rule-driven delete does, instead of leaving it for the orphan
+                # cleanup to find the next night. Flush first so this action is
+                # already marked confirmed when other pending actions for the
+                # rule are cancelled. Failure here must not undo the delete.
+                try:
+                    session.flush()
+                    _retire_show_rule(session, pa.rule_id,
+                                      "media deleted after confirmation expired")
+                except Exception as e:
+                    log.warning(f"Could not retire rule for {pa.media_title}: {e}")
 
     return expired_deletions
 
