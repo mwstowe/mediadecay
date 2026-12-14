@@ -42,6 +42,18 @@ Morty and The Simpsons.
 Phase 2 would report these as a "foreign-market release" finding, and re-download
 per the rule's setting.
 
+### Test case: Rick and Morty S08E09 ("Morty Daddy", Medusa)
+
+- Tracks: French audio first and marked default, English second, and one French
+  subtitle track (full, not forced). Plex plays French for any user who hasn't
+  chosen otherwise; the owner's account plays English. Signals 1 and 3 above catch it.
+- Picture: the end credits are in French ("Création accessoires" at 21:40); an English
+  sign in the scene before ("Hot Cog", 21:10) has nothing laid over it.
+- Container: nothing else gives it away (no title or market tag; muxed with
+  libmatroska).
+- Credits are white text on black, which is the easiest case for reading text off
+  frames; a good first target for the phase 3 picture check.
+
 ### What the tags can't show
 
 Subtitles or credits burned into the picture leave no trace in the tags; the file
