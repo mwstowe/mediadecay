@@ -167,6 +167,8 @@ def _migrate():
         # Audit (1.3.1): selections are set once per file, user and track settings;
         # the 1.3.0 "existing file" bookkeeping is gone.
         _add_col("audit_selections", "settings", "TEXT", "NULL")
+        _add_col("audit_selections", "subtitle_stream_id", "VARCHAR", "NULL")
+        _add_col("audit_selections", "subtitle_stopgap", "BOOLEAN", "0")
         _drop_col("audit_rules", "apply_to_existing")
         _drop_col("audit_rules", "first_audited_at")
         _drop_col("audit_files", "preexisting")

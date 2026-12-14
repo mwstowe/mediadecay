@@ -134,11 +134,99 @@ def test_english_over_english_forced():
     assert forced_only.status == "ok" and forced_only.subtitle.id == 10
 
 
-def test_unlisted_kinds_never_count():
+def test_an_unlisted_kind_is_only_a_stop_gap():
     r = rule(**ANIME)  # full, sdh
     p = audit.plan_part(part([A(1, "jpn")], [S(10, "eng", title="Signs & Songs")]), r)
 
-    assert p.status == "subtitles_missing"
+    assert p.status == "subtitles_missing", "still missing, so it is still fetched"
+    assert p.subtitle.id == 10 and p.stopgap is True, "forced beats none"
+    assert "forced ones selected for now" in p.note
+
+
+def test_no_stop_gap_in_another_language():
+    p = audit.plan_part(part([A(1, "jpn")], [S(10, "deu", forced=True)]), rule(**ANIME))
+
+    assert p.status == "subtitles_missing" and p.subtitle is None and not p.stopgap
+
+
+# --- forced labels that are really full subtitles ---
+
+def Si(sid, lang, index, **kw):
+    s = S(sid, lang, **kw)
+    s.index = index
+    return s
+
+
+MAGUS_S02E03 = [Si(1, "ara", 2), Si(2, "deu", 3), Si(3, "eng", 4, title="English[Forced]", forced=True),
+                Si(4, "rus", 10)]
+MAGUS_S02E05 = [Si(5, "eng", 3, title="Full Subtitles [sam]"),
+                Si(6, "eng", 4, title="Signs/Songs [sam]", forced=True)]
+MINUTES_24 = 24 * 60000
+
+
+def test_forced_label_with_full_line_counts_is_full():
+    counts = {2: 358, 3: 339, 4: 354, 10: 366}
+
+    assert audit.mislabelled_forced(MAGUS_S02E03, counts, MINUTES_24) == {3}
+
+
+def test_real_signs_and_songs_track_stays_forced():
+    assert audit.mislabelled_forced(MAGUS_S02E05, {3: 443, 4: 70}, MINUTES_24) == frozenset()
+
+
+def test_few_lines_a_minute_is_forced_even_without_other_tracks():
+    alone = [Si(1, "eng", 2, forced=True)]
+
+    assert audit.mislabelled_forced(alone, {2: 60}, MINUTES_24) == frozenset()
+    assert audit.mislabelled_forced(alone, {2: 350}, MINUTES_24) == {1}
+
+
+def test_two_forced_tracks_are_not_full_just_by_comparison():
+    both = [Si(1, "eng", 2, forced=True), Si(2, "jpn", 3, forced=True)]
+
+    assert audit.mislabelled_forced(both, {2: 70, 3: 60}, MINUTES_24) == frozenset()
+
+
+def test_without_counts_or_runtime_the_label_decides():
+    assert audit.mislabelled_forced(MAGUS_S02E03, {}, MINUTES_24) == frozenset()
+    assert audit.mislabelled_forced([Si(1, "eng", 2, forced=True)], {2: 350}, None) == frozenset()
+
+
+def test_a_relabelled_track_is_picked_as_full():
+    r = rule(**ANIME)
+    p = audit.plan_part(part([A(1, "jpn")], MAGUS_S02E03), r, looks_full=frozenset({3}))
+
+    assert p.status == "ok" and p.subtitle.id == 3 and not p.stopgap
+
+
+def test_a_track_labelled_full_beats_one_relabelled():
+    subs = [Si(1, "eng", 2, forced=True), Si(2, "eng", 3)]
+    p = audit.plan_part(part([A(1, "jpn")], subs), rule(**ANIME), looks_full=frozenset({1}))
+
+    assert p.subtitle.id == 2
+
+
+def test_line_counts_reads_ffprobe_tags(monkeypatch):
+    import json
+    import subprocess
+    out = {"streams": [{"index": 3, "tags": {"NUMBER_OF_FRAMES": "443"}},
+                       {"index": 4, "tags": {"NUMBER_OF_FRAMES-eng": "70"}},
+                       {"index": 5, "tags": {}}]}
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(stdout=json.dumps(out)))
+
+    assert audit.line_counts("/x.mkv") == {3: 443, 4: 70}
+
+
+def test_line_counts_without_ffprobe_is_empty(monkeypatch):
+    import subprocess
+
+    def missing(*a, **k):
+        raise FileNotFoundError("ffprobe")
+    monkeypatch.setattr(subprocess, "run", missing)
+
+    assert audit.line_counts("/x.mkv") == {}
+    assert audit.line_counts(None) == {}
 
 
 def test_sdh_is_used_when_it_is_the_best_listed_kind_available():

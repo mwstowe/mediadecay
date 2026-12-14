@@ -203,5 +203,9 @@ class AuditSelection(Base):
     part_id: Mapped[str] = mapped_column(String)
     username: Mapped[str] = mapped_column(String)
     settings: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The subtitle track set ("0": off), and whether it was a stop-gap to replace
+    # once the wanted kind is there.
+    subtitle_stream_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    subtitle_stopgap: Mapped[bool] = mapped_column(Boolean, default=False)
     audio_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     subtitle_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -121,8 +121,11 @@ Each rule says which audio languages are wanted, best first, and what to do
 without them (report it as wrong audio, or accept another language). It says
 when subtitles must be on (never, always, or when the audio isn't in the
 subtitle language, otherwise off), in which language, and which kinds count, best
-first: `full`, `sdh`, `forced`. For example, `full, sdh` never counts forced "Signs & Songs" tracks, and
-`full, forced` prefers regular subtitles over forced ones.
+first: `full`, `sdh`, `forced`. For example, `full, sdh` wants regular or SDH
+subtitles over forced "Signs & Songs" tracks, and `full, forced` prefers regular
+subtitles over forced ones. A track labelled forced that has as many lines as full
+subtitles counts as full (line counts are read with ffprobe). When only an unlisted
+kind is there, it is selected for now and replaced once proper subtitles turn up.
 
 What the audit does:
 

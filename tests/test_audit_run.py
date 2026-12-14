@@ -76,6 +76,8 @@ class Plex:
         self.libraries = libraries
         self.users = list(users)
         self.set = []            # (user, part id, "audio"/"subtitle", stream id)
+        self.selected = {}       # (user, part id) -> subtitle stream id the user has on
+        self.lines = {}          # file path -> {stream index: lines}, as ffprobe reports
         self.fail_for = set()
         self.calls = 0
 
@@ -106,7 +108,9 @@ class Plex:
                 return self._p.audioStreams()
 
             def subtitleStreams(self):
-                return self._p.subtitleStreams()
+                on = plex.selected.get((user, self.id))
+                return [SimpleNamespace(**{**vars(s), "selected": s.id == on})
+                        for s in self._p.subtitleStreams()]
 
             def setSelectedAudioStream(self, stream):
                 if user in plex.fail_for:
@@ -117,11 +121,13 @@ class Plex:
                 if user in plex.fail_for:
                     raise ConnectionError(f"{user}'s Plex refused")
                 plex.set.append((user, self.id, "subtitle", stream.id))
+                plex.selected[(user, self.id)] = stream.id
 
             def resetSelectedSubtitleStream(self):
                 if user in plex.fail_for:
                     raise ConnectionError(f"{user}'s Plex refused")
                 plex.set.append((user, self.id, "subtitle", 0))
+                plex.selected[(user, self.id)] = 0
 
         def fetch(key):
             v = plex.find(int(key))
@@ -146,6 +152,7 @@ def fake(engine_mod, monkeypatch):
                             lambda token: p.user_view(token.removesuffix("-token")))
         monkeypatch.setattr(audit.plex, "account_user_tokens",
                             lambda: ({u: f"{u}-token" for u in p.users}, []))
+        monkeypatch.setattr(audit, "line_counts", lambda path: p.lines.get(path, {}))
         return p
     return install
 
@@ -473,6 +480,82 @@ def test_english_audio_turns_subtitles_off_once_for_every_user(db, engine_mod, f
     audit.run_audit()
     assert sorted(p.set) == [("carol", 1, "audio", 11), ("carol", 1, "subtitle", 0)], \
         "a user who joins later still gets subtitles off"
+
+
+# --- forced subtitles ---
+
+def _forced_only(pid=1, key=100, lines=None):
+    """Only an English track labelled forced (S02E03 of The Ancient Magus' Bride)."""
+    eng = S(21, "eng", title="English[Forced]", codec="ass", forced=True)
+    eng.index = 4
+    deu = S(22, "deu", codec="ass")
+    deu.index = 3
+    v = Video(key, "Forced Only", [Part(pid, [A(11, "jpn")], [deu, eng])])
+    v.duration = 24 * 60000
+    return v
+
+
+def test_a_forced_track_with_full_line_counts_counts_as_full(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.lines["/media/1.mkv"] = {3: 339, 4: 354}
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.statuses["ok"] == 1 and not report.attention
+    assert {(u, sid) for u, _, kind, sid in p.set if kind == "subtitle"} == \
+        {(u, 21) for u in ("owner", "alice", "bob")}
+
+
+def test_a_real_forced_track_is_a_stop_gap_until_proper_subtitles_arrive(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.lines["/media/1.mkv"] = {3: 339, 4: 60}
+    _rule(db)
+
+    report = audit.run_audit()
+    assert report.statuses["subtitles_missing"] == 1, "still counts as missing"
+    assert report.selections[0][1] == "audio jpn, eng subtitles on (forced, for now)"
+    assert {(u, sid) for u, _, kind, sid in p.set if kind == "subtitle"} == \
+        {(u, 21) for u in ("owner", "alice", "bob")}
+
+    # alice picks German herself; then proper English subtitles turn up (a sidecar)
+    p.selected[("alice", 1)] = 22
+    v.media[0].parts[0].subs.append(S(31, "eng"))
+    p.set.clear()
+    report = audit.run_audit()
+
+    assert report.statuses["ok"] == 1
+    assert sorted((u, sid) for u, _, kind, sid in p.set if kind == "subtitle") == \
+        [("bob", 31), ("owner", 31)], "alice changed it herself, so it stays"
+    with db.readonly_session() as s:
+        assert not any(r.subtitle_stopgap for r in s.query(AuditSelection).all())
+
+    p.set.clear()
+    assert audit.run_audit().audited == 0 and p.set == [], "and then it is left alone"
+
+
+def test_a_stop_gap_file_is_rechecked_each_night(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.lines["/media/1.mkv"] = {3: 339, 4: 60}
+    _rule(db)
+    audit.run_audit()
+    p.set.clear()
+
+    assert audit.run_audit().audited == 1
+    assert p.set == [], "nothing set again while it is still the best there is"
+
+
+def test_without_line_counts_the_label_decides(db, engine_mod, fake):
+    v = _forced_only()
+    fake({"Anime": [v]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.statuses["subtitles_missing"] == 1
 
 
 def test_episode_titles_name_the_show(db, engine_mod, fake):

@@ -8,6 +8,7 @@ re-downloaded. See docs/audit-phase1.md.
 import json
 import logging
 import re
+import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,11 @@ SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged")
+# A track labelled forced counts as full when it has at least this many lines per
+# minute and at least this share of the largest other subtitle track's lines.
+# Measured: forced (signs/songs) 2-3 a minute, full 13-25.
+FULL_LINES_PER_MINUTE = 6
+FULL_SHARE = 0.5
 
 # --- languages ---------------------------------------------------------------
 
@@ -72,8 +78,16 @@ _TEXT_CODECS = {"srt", "subrip", "ass", "ssa", "webvtt", "vtt", "mov_text", "smi
 _CC = re.compile(r"\bcc\b")
 
 
-def subtitle_kind(stream) -> str:
-    """full, sdh or forced, from Plex's flags and the track title."""
+def subtitle_kind(stream, looks_full=frozenset()) -> str:
+    """full, sdh or forced, from Plex's flags and the track title. A track in
+    `looks_full` (see mislabelled_forced) is full whatever its label says."""
+    kind = _labelled_kind(stream)
+    if kind == "forced" and getattr(stream, "id", None) in looks_full:
+        return "full"
+    return kind
+
+
+def _labelled_kind(stream) -> str:
     title = f"{getattr(stream, 'title', '') or ''} {getattr(stream, 'displayTitle', '') or ''}".lower()
     if getattr(stream, "forced", False):
         return "forced"
@@ -106,29 +120,84 @@ def search_options(kind: str) -> dict:
     }[kind]
 
 
+def line_counts(path) -> dict[int, int]:
+    """Lines per subtitle track of a media file, by container stream index, from the
+    statistics tags mkvmerge writes. Empty when the file can't be read or has none."""
+    if not path:
+        return {}
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s",
+             "-show_entries", "stream=index:stream_tags", "-of", "json", path],
+            capture_output=True, text=True, timeout=60, check=False).stdout
+        streams = json.loads(out or "{}").get("streams", [])
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        log.debug(f"Audit: no line counts for {path}: {e}")
+        return {}
+    counts = {}
+    for st in streams:
+        tags = {k.upper(): v for k, v in (st.get("tags") or {}).items()}
+        value = tags.get("NUMBER_OF_FRAMES") or next(
+            (v for k, v in tags.items() if k.startswith("NUMBER_OF_FRAMES-")), None)
+        try:
+            counts[int(st["index"])] = int(value)
+        except (KeyError, TypeError, ValueError):
+            pass
+    return counts
+
+
+def mislabelled_forced(streams, counts, duration_ms) -> frozenset:
+    """Ids of tracks labelled forced that have as many lines as full subtitles.
+
+    A forced track covers signs and songs, a few lines a minute; full subtitles
+    have several times more. A "forced" track with full-subtitle numbers is full.
+    Needs line counts; without them, the label decides.
+    """
+    lines = {s.id: counts.get(getattr(s, "index", None)) for s in streams}
+    minutes = (duration_ms or 0) / 60000
+    found = set()
+    for s in streams:
+        n = lines.get(s.id)
+        if n is None or _labelled_kind(s) != "forced":
+            continue
+        others = [m for sid, m in lines.items() if sid != s.id and m is not None]
+        if not minutes and not others:
+            continue
+        if minutes and n / minutes < FULL_LINES_PER_MINUTE:
+            continue
+        if others and n < FULL_SHARE * max(others):
+            continue
+        found.add(s.id)
+    return frozenset(found)
+
+
 @dataclass
 class Plan:
     status: str                      # ok / subtitles_missing / wrong_audio / untagged
     audio: object | None = None      # audio track to select
     subtitle: object | None = None   # subtitle track to select (None: leave subtitles alone)
     subtitles_off: bool = False      # turn subtitles off (the audio is in the subtitle language)
+    stopgap: bool = False            # `subtitle` is another kind, until the wanted kind is there
     audio_preferred: bool = False
     subtitles_needed: bool = False
     note: str = ""
 
 
-def pick_subtitle(streams, language: str, kinds: list[str]):
+def pick_subtitle(streams, language: str, kinds: list[str], looks_full=frozenset()):
     want = norm_lang(language)
     matching = [s for s in streams if norm_lang(s.languageCode) == want]
     for kind in kinds:
-        of_kind = [s for s in matching if subtitle_kind(s) == kind]
+        of_kind = [s for s in matching if subtitle_kind(s, looks_full) == kind]
         if of_kind:
-            return sorted(of_kind, key=lambda s: 0 if _is_text(s) else 1)[0]
+            # text before image; a track labelled right before one relabelled
+            return sorted(of_kind, key=lambda s: (0 if _is_text(s) else 1,
+                                                  1 if s.id in looks_full else 0))[0]
     return None
 
 
-def plan_part(part, rule) -> Plan:
-    """Which tracks `part` (one file) should play with under `rule`."""
+def plan_part(part, rule, looks_full=frozenset()) -> Plan:
+    """Which tracks `part` (one file) should play with under `rule`. `looks_full`:
+    ids of tracks labelled forced that are really full (mislabelled_forced)."""
     audio = [a for a in part.audioStreams() if not _is_commentary(a)]
     if not audio:
         return Plan("untagged", note="no audio tracks")
@@ -158,11 +227,18 @@ def plan_part(part, rule) -> Plan:
         return Plan("ok", audio=chosen, audio_preferred=preferred)
 
     kinds = [k.strip() for k in rule.subtitle_types.split(",") if k.strip()]
-    sub = pick_subtitle(part.subtitleStreams(), rule.subtitle_language, kinds)
+    streams = part.subtitleStreams()
+    sub = pick_subtitle(streams, rule.subtitle_language, kinds, looks_full)
     if sub is None:
-        return Plan("subtitles_missing", audio=chosen, audio_preferred=preferred,
-                    subtitles_needed=True,
-                    note=f"no {rule.subtitle_language} subtitles ({', '.join(kinds)})")
+        # Another kind beats none; the file still counts as missing its subtitles.
+        stopgap = pick_subtitle(streams, rule.subtitle_language,
+                                [k for k in KINDS if k not in kinds], looks_full)
+        note = f"no {rule.subtitle_language} subtitles ({', '.join(kinds)})"
+        if stopgap is not None:
+            note += f"; {subtitle_kind(stopgap, looks_full)} ones selected for now"
+        return Plan("subtitles_missing", audio=chosen, subtitle=stopgap,
+                    stopgap=stopgap is not None, audio_preferred=preferred,
+                    subtitles_needed=True, note=note)
     return Plan("ok", audio=chosen, subtitle=sub, audio_preferred=preferred, subtitles_needed=True)
 
 
@@ -302,6 +378,8 @@ def _due(part, rule, row, selections, users, full, now) -> bool:
         settings = track_settings(rule)
         for user in users:
             sel = _set_for(selections.get((row.part_id, user)), settings)
+            if sel is not None and getattr(sel, "subtitle_stopgap", False):
+                return True  # re-checked nightly until proper subtitles replace it
             if row.audio_stream_id and not (sel and sel.audio_set_at):
                 return True
             if row.subtitle_stream_id and not (sel and sel.subtitle_set_at):
@@ -338,19 +416,29 @@ def _fetch_subtitles(video, part_id: str, rule) -> bool:
 
 def _apply_selection(rating_key, part_id, plan, settings, users, selections, dry_run):
     """Set the planned tracks once per user and track settings. Returns the users
-    it was (or would be) set for."""
+    it was (or would be) set for.
+
+    The one exception to "once": subtitles the audit picked as a stop-gap (another
+    kind, because the wanted kind was missing) are replaced once proper ones are
+    there, but only if the user still has the stop-gap selected.
+    """
     done = []
+    target = (str(plan.subtitle.id) if plan.subtitle is not None
+              else "0" if plan.subtitles_off else None)
     for user in users:
         sel = _set_for(selections.get((part_id, user)), settings)
         do_audio = plan.audio is not None and not (sel and sel.audio_set_at)
-        do_sub = (plan.subtitle is not None or plan.subtitles_off) \
-            and not (sel and sel.subtitle_set_at)
-        if not (do_audio or do_sub):
+        do_sub = target is not None and not (sel and sel.subtitle_set_at)
+        upgrade = (target is not None and not do_sub and not plan.stopgap
+                   and bool(getattr(sel, "subtitle_stopgap", False))
+                   and str(getattr(sel, "subtitle_stream_id", "")) != target)
+        if not (do_audio or do_sub or upgrade):
             continue
         if dry_run:
             done.append(user)
             continue
         audio_at = sub_at = None
+        user_changed = False
         try:
             item = plex._user_server(users[user]).fetchItem(int(rating_key))
             upart = _find_part(item, part_id)
@@ -360,40 +448,72 @@ def _apply_selection(rating_key, part_id, plan, settings, users, selections, dry
                 stream = next(a for a in upart.audioStreams() if str(a.id) == str(plan.audio.id))
                 upart.setSelectedAudioStream(stream)
                 audio_at = _utcnow_naive()
-            if do_sub and plan.subtitles_off:
+            if upgrade:
+                current = next((s for s in upart.subtitleStreams() if getattr(s, "selected", False)),
+                               None)
+                if current is None or str(current.id) != str(sel.subtitle_stream_id):
+                    user_changed = True  # the user picked something else: leave it
+                    upgrade = False
+            if (do_sub or upgrade) and plan.subtitles_off:
                 upart.resetSelectedSubtitleStream()
                 sub_at = _utcnow_naive()
-            elif do_sub:
-                stream = next(s for s in upart.subtitleStreams() if str(s.id) == str(plan.subtitle.id))
+            elif do_sub or upgrade:
+                stream = next(s for s in upart.subtitleStreams() if str(s.id) == target)
                 upart.setSelectedSubtitleStream(stream)
                 sub_at = _utcnow_naive()
         except Exception as e:
             log.warning(f"Audit: could not set tracks for {user}: {e}")
-        if audio_at or sub_at:
-            with session_scope() as s:
-                row = s.execute(select(AuditSelection).where(
-                    AuditSelection.part_id == part_id, AuditSelection.username == user)
-                ).scalar_one_or_none()
-                if row is None:
-                    row = AuditSelection(part_id=part_id, username=user)
-                    s.add(row)
-                if row.settings != settings:
-                    # set with other track settings (or never): start afresh
-                    row.settings = settings
-                    row.audio_set_at = row.subtitle_set_at = None
-                row.audio_set_at = row.audio_set_at or audio_at
-                row.subtitle_set_at = row.subtitle_set_at or sub_at
+        if not (audio_at or sub_at or user_changed):
+            continue
+        with session_scope() as s:
+            row = s.execute(select(AuditSelection).where(
+                AuditSelection.part_id == part_id, AuditSelection.username == user)
+            ).scalar_one_or_none()
+            if row is None:
+                row = AuditSelection(part_id=part_id, username=user)
+                s.add(row)
+            if row.settings != settings:
+                # set with other track settings (or never): start afresh
+                row.settings = settings
+                row.audio_set_at = row.subtitle_set_at = None
+                row.subtitle_stream_id, row.subtitle_stopgap = None, False
+            row.audio_set_at = row.audio_set_at or audio_at
+            if sub_at:
+                row.subtitle_set_at = sub_at
+                row.subtitle_stream_id = target
+                row.subtitle_stopgap = plan.stopgap
+            elif user_changed:
+                row.subtitle_stopgap = False
             selections[(part_id, user)] = SimpleNamespace(
-                settings=settings,
-                audio_set_at=(sel.audio_set_at if sel else None) or audio_at,
-                subtitle_set_at=(sel.subtitle_set_at if sel else None) or sub_at)
+                settings=row.settings, audio_set_at=row.audio_set_at,
+                subtitle_set_at=row.subtitle_set_at, subtitle_stream_id=row.subtitle_stream_id,
+                subtitle_stopgap=row.subtitle_stopgap)
+        if audio_at or sub_at:
             done.append(user)
     return done
 
 
+def _looks_full(video, part, rule) -> frozenset:
+    """Tracks labelled forced in the wanted language that are really full. Reads the
+    file only when there is such a track and subtitles may be needed."""
+    if rule.subtitles == "off":
+        return frozenset()
+    streams = part.subtitleStreams()
+    want = norm_lang(rule.subtitle_language)
+    if not any(norm_lang(s.languageCode) == want and _labelled_kind(s) == "forced"
+               for s in streams):
+        return frozenset()
+    found = mislabelled_forced(streams, line_counts(part.file), getattr(video, "duration", None))
+    if found:
+        log.info(f"Audit: {part.file}: subtitle tracks {sorted(found)} are labelled forced "
+                 "but have full-subtitle line counts")
+    return found
+
+
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report):
     part_id = str(part.id)
-    plan = plan_part(part, rule)
+    looks_full = _looks_full(video, part, rule)
+    plan = plan_part(part, rule, looks_full)
 
     first_under_rule = row is None or row.rule_id != rule.id
     status, note = plan.status, plan.note
@@ -416,7 +536,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                     log.warning(f"Audit: subtitle search failed for {title}: {e}")
                 if found:
                     fresh = _find_part(video, part_id) or part
-                    plan = plan_part(fresh, rule)
+                    plan = plan_part(fresh, rule, looks_full)
                     if plan.status == "ok":
                         status, note = "subtitles_added", ""
                         next_search_at = None
@@ -434,6 +554,8 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
             what = f"audio {norm_lang(plan.audio.languageCode)}"
             if plan.subtitle is not None:
                 what += f", {norm_lang(plan.subtitle.languageCode)} subtitles on"
+                if plan.stopgap:
+                    what += f" ({subtitle_kind(plan.subtitle, looks_full)}, for now)"
             elif plan.subtitles_off:
                 what += ", subtitles off"
             report.selections.append((title, what, len(set_for)))
@@ -446,6 +568,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                             "audio": norm_lang(plan.audio.languageCode),
                             "subtitles": norm_lang(plan.subtitle.languageCode) if plan.subtitle else None,
                             "subtitles_off": plan.subtitles_off,
+                            "stopgap": plan.stopgap,
                             "users": len(set_for)})))
 
     report.audited += 1

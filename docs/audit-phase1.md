@@ -30,14 +30,14 @@ can have a removal rule and an audit rule without one overriding the other.
 | `if_no_preferred_audio` | `report` / `accept` | No track in a preferred language: report it as wrong audio, or accept another language (then subtitles decide). |
 | `subtitle_language` | e.g. `eng` | The subtitle language wanted. |
 | `subtitles` | `off` / `always` / `when_audio_differs` | When subtitles must be on. `off` means the audit leaves subtitles alone. `when_audio_differs` turns them on when the picked audio is not in the subtitle language, and off when it is (e.g. audio `jpn, eng`, subtitles `eng`: Japanese plays with English subtitles, English plays without). |
-| `subtitle_types` | ordered list of `full`, `sdh`, `forced`; default `full, sdh` | Which kinds of subtitle track count, best first. A kind not listed never counts. |
+| `subtitle_types` | ordered list of `full`, `sdh`, `forced`; default `full, sdh` | Which kinds of subtitle track count, best first. A kind not listed is only a stop-gap (see below). |
 | `set_selection` | on / off | Set the selected tracks in Plex for every user. |
 | `fetch_subtitles` | on / off | Search Plex's subtitle service when the wanted subtitles are missing. |
 
 `subtitle_types` examples:
 
-- `full, sdh` (default): regular subtitles, else SDH/CC; forced tracks never count.
-  Right for anime, where a forced track only covers signs and songs.
+- `full, sdh` (default): regular subtitles, else SDH/CC. Right for anime, where a
+  forced track only covers signs and songs.
 - `full, forced`: English over English forced; SDH never counts.
 - `full`: regular subtitles only.
 
@@ -49,6 +49,22 @@ The kind of each track is decided from Plex's flags and the track title:
 - **sdh:** flagged hearing-impaired, or the title contains "SDH", "CC" or
   "hearing impaired"
 - **full:** everything else
+
+Labels are sometimes wrong: a release may flag its only English track "forced" when it
+holds full subtitles. When the file has line counts per track (the statistics tags
+mkvmerge writes, read with ffprobe), a track labelled forced counts as full if it has
+at least 6 lines a minute and at least half as many lines as the largest other
+subtitle track. Measured on The Ancient Magus' Bride: real signs/songs tracks have 51
+and 70 lines, full tracks 317 to 605, and the mislabelled "English[Forced]" tracks of
+S02E03 and S02E04 have 354 and 332. Without line counts (no tags, file not readable
+from this host, sidecar subtitles), the label decides.
+
+**Stop-gap:** when no listed kind is there but another kind in the right language is
+(usually forced), that track is selected, since it beats none. The file still counts
+as missing its subtitles, so it is still fetched and reported, and it is re-checked
+nightly. When proper subtitles turn up, the audit switches each user to them once, but
+only users who still have the stop-gap selected; a user who picked something else
+keeps it.
 
 ### The four examples
 
@@ -144,6 +160,8 @@ audio and subtitles really contain (phase 3), and checking files are complete (p
 4. Wrong-audio findings appear in the nightly email as well as on the Audit page.
 5. No per-rule re-run setting; a full audit is a Maintenance-page option.
 6. The subtitle kinds that count, and their order, are set per rule (`subtitle_types`).
+9. Forced labels are checked against line counts, and an unlisted kind is selected as
+   a stop-gap until the wanted kind is there (1.3.2).
 8. `when_audio_differs` (1.3.1) replaced 1.3.0's `when_audio_not_preferred`: whether
    subtitles are needed depends on whether the audio is in the viewer's language (the
    subtitle language), not on whether it is a preferred audio language.
