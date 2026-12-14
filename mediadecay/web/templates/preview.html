@@ -18,7 +18,7 @@
   <a href="{{ url_for('preview') }}?mode=audit_preview" class="btn btn-primary">Full audit (preview)</a>
   <form method="post" action="{{ url_for('audit_full') }}" style="display:inline;margin-left:0.5rem;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="btn" onclick="return confirm('Audit every file covered by an audit rule now? Tracks already set for a user are never reset.')">Full audit</button>
+    <button type="submit" class="btn btn-accent" onclick="return confirm('Audit every file covered by an audit rule now? Tracks already set for a user are never reset.')">Full audit</button>
   </form>
 </span>
 {% endmacro %}
