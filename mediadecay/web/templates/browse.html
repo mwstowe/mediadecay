@@ -32,6 +32,7 @@
     {% endfor %}
   {% endif %}
   | <a href="{{ url_for('rules_new') }}?scope=library&plex_library={{ library }}" class="btn btn-sm btn-primary">+ Library Rule</a>
+  <a href="{{ url_for('audit_rule_new') }}?scope=library&plex_library={{ library | urlencode }}" class="btn btn-sm">+ Library Audit</a>
 </p>
 <table>
   <tr><th></th><th class="sortable">Title</th><th class="sortable">Year</th><th class="sortable">Managed By</th><th class="sortable">Status</th><th class="sortable">Last Activity</th><th>Rule</th></tr>
@@ -74,6 +75,7 @@
       <a href="{{ url_for('browse_library', library=library) }}">← Back to {{ library }}</a>
       | Rating Key: <code>{{ item.rating_key }}</code>
       | <a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title }}" class="btn btn-sm btn-primary">+ Show Rule</a>
+      <a href="{{ url_for('audit_rule_new') }}?scope={{ 'movie' if item.type == 'movie' else 'show' }}&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}" class="btn btn-sm">+ Audit Rule</a>
     </p>
   </div>
 </div>

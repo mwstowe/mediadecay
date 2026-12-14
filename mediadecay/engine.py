@@ -247,6 +247,7 @@ class MaintenanceResult:
     expired_deletions: list = field(default_factory=list)
     orphaned_rules: list = field(default_factory=list)
     incomplete_moves: list = field(default_factory=list)
+    audit: object = None  # audit.AuditReport, when the audit ran
 
 
 def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> MaintenanceResult:
@@ -269,6 +270,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
       7. If live: execute deletions, then moves
       8. Clean up orphaned rules
       9. If live: refresh the optional "Leaving Soon" poster banner
+     10. Audit new and changed files against the audit rules
 
     When dry_run is True, no destructive work (deletions/moves) is performed,
     but evaluation, pending-confirmation processing (report-only), and
@@ -307,6 +309,15 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     # (live runs only; a dry run must not change Plex). No-op unless configured.
     if not dry_run:
         sync_leaving_soon_banners()
+
+    # 10. Audit new and changed files (after the removal steps, so nothing is
+    # audited and then deleted the same night). It must not break maintenance.
+    from mediadecay.audit import AuditReport, run_audit
+    try:
+        result.audit = run_audit(dry_run=dry_run)
+    except Exception as e:
+        log.error(f"Audit failed: {e}")
+        result.audit = AuditReport(dry_run=dry_run, errors=[f"Audit failed: {e}"])
 
     return result
 

@@ -1,0 +1,139 @@
+# Audit, phase 1: spec for review
+
+Status: built in 1.3.0.
+
+## Goal
+
+Check that media plays in the language its owner wants, with the right subtitles,
+and fix what can be fixed safely: which audio and subtitle tracks Plex selects, and
+missing subtitles. Everything else found is reported, not changed.
+
+Phase 1 trusts the language tags on each track. It does not listen to audio or read
+subtitle text (phase 3), and it never deletes or re-downloads anything (phase 2).
+
+## Audit rules
+
+Audit rules are separate from removal rules and stored in their own table, so a show
+can have a removal rule and an audit rule without one overriding the other.
+
+- **Scope:** library, show, or movie. Seasons and episodes are not separate scopes in
+  phase 1; a show's rule covers all its episodes.
+- **Precedence:** the most specific rule wins (movie or show over library), as with
+  removal rules. One audit rule applies per item.
+- **Enabled:** on or off.
+
+### Settings per rule
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `audio_languages` | ordered list, e.g. `jpn` or `eng` | Preferred audio, best first. Three-letter codes as Plex reports them. |
+| `if_no_preferred_audio` | `report` / `accept` | No track in a preferred language: report it as wrong audio, or accept another language (then subtitles decide). |
+| `subtitle_language` | e.g. `eng` | The subtitle language wanted. |
+| `subtitles` | `off` / `always` / `when_audio_not_preferred` | When subtitles must be on. `off` means the audit leaves subtitles alone. |
+| `subtitle_types` | ordered list of `full`, `sdh`, `forced`; default `full, sdh` | Which kinds of subtitle track count, best first. A kind not listed never counts. |
+| `set_selection` | on / off | Set the selected tracks in Plex for every user. |
+| `fetch_subtitles` | on / off | Search Plex's subtitle service when the wanted subtitles are missing. |
+
+`subtitle_types` examples:
+
+- `full, sdh` (default): regular subtitles, else SDH/CC; forced tracks never count.
+  Right for anime, where a forced track only covers signs and songs.
+- `full, forced`: English over English forced; SDH never counts.
+- `full`: regular subtitles only.
+
+The kind of each track is decided from Plex's flags and the track title:
+
+- **forced:** flagged forced, or the title says "forced", "signs" or "songs" (anime
+  releases often use "Signs & Songs" for tracks that only cover on-screen text),
+  unless the title also says "full" ("Full, incl. songs" is a full track)
+- **sdh:** flagged hearing-impaired, or the title contains "SDH", "CC" or
+  "hearing impaired"
+- **full:** everything else
+
+### The four examples
+
+| Example | Rule | Phase 1 result |
+|---|---|---|
+| a) Japanese + English subs, plays English | audio `jpn`, subtitles `always` `eng` | Select Japanese audio and English subtitles for every user |
+| b) English dub only | same | Reported as wrong audio (no Japanese track); re-download is phase 2 |
+| c) Tagged English, actually French | audio `eng` | Not detectable from tags; phase 3 |
+| d) Norwegian, no subs | audio `eng`, `if_no_preferred_audio: accept`, subtitles `when_audio_not_preferred` `eng`, fetch on | Download English subtitles through Plex, then select them |
+
+## What happens to each file
+
+A file is a Plex media part, identified by its part id. A replaced or upgraded file
+gets a new part id and is treated as new.
+
+1. **Read tracks** from Plex: language, title, codec, forced and hearing-impaired flags.
+   Commentary tracks (title contains "commentary") are ignored for audio.
+2. **Pick audio:** the first track in the first preferred language, preferring the one
+   with the most channels.
+3. **Decide whether subtitles are needed** from `subtitles` and the audio picked.
+4. **Pick subtitles:** wanted language, of the best kind available in `subtitle_types`
+   order; among tracks of that kind, text formats (SRT/ASS) over image formats
+   (PGS/VobSub).
+5. **Missing subtitles:** if `fetch_subtitles` is on, search Plex's subtitle service for
+   the wanted language and the first kind in `subtitle_types`, and download the top
+   result. Then read the tracks again and go back to step 4. A file that got no
+   subtitles is not searched again for 7 days, and at most 50 searches run per night.
+   Missing means no track of any listed kind: a file with only a lower-ranked kind
+   (for example only SDH under `full, sdh`) uses that and is not searched.
+6. **Set the selection** (if `set_selection` is on): for each Plex user, select the
+   picked audio and subtitles as that user. **This happens once per file and user.**
+   After that the audit never changes the selection again, so users can switch.
+7. **Record the result** for the file: OK, fixed, subtitles added, subtitles missing,
+   wrong audio, or can't tell (untagged tracks).
+
+### Which files count as new
+
+Selection is meant for new files only. When a rule is created, every file it already
+covers is marked as already seen: it is checked and reported, but its selection is not
+changed. A rule has an "apply to existing files" action that sets the selection once on
+those files too, for when you want that.
+
+### Users
+
+The audit acts as each Plex user. Tokens are fetched from your Plex account
+automatically; a token in the config overrides that. Users the audit can't get a token
+for are skipped and listed in the report.
+
+A user who joins later gets the selection set once on the files that were new under
+the rule. Files the rule already covered when it was created stay untouched for them
+too, unless "apply to existing files" is used.
+
+`subtitles: off` leaves each user's subtitle choice exactly as it is.
+
+## When it runs
+
+- **Nightly:** after the removal steps (so nothing is audited and then deleted the same
+  night), and only files that are new or changed since they were last audited, plus
+  files whose rule was created or edited since. A file is audited once and then left
+  alone until something about it changes.
+- **Full audit, from the Maintenance page:** a "Full audit" option next to Preview and
+  Run Now audits every file covered by an enabled rule, new or not. It refreshes the
+  results and fetches missing subtitles (within the per-night limit), but it does not
+  reset selections: a file and user whose selection was already set once stays as the
+  user left it. It can also run as a preview that changes nothing.
+- A dry run reports what it would do and changes nothing.
+
+## What you see
+
+- **Audit page:** problems needing attention (wrong audio, subtitles still missing,
+  untagged), with filters by rule and status.
+- **Action log:** one entry per file changed ("Audio set to Japanese, English subtitles
+  on, for 4 users"; "English subtitles downloaded").
+- **Nightly email:** counts, plus the files needing attention, including wrong audio.
+
+## Not in phase 1
+
+Re-downloading (phase 2, including rules that do it automatically), checking what the
+audio and subtitles really contain (phase 3), and checking files are complete (phase 3).
+
+## Decisions
+
+1. A Plex user added later gets the selection once, on files new under the rule.
+2. `subtitles: off` leaves subtitles alone.
+3. Subtitle search: at most once per file every 7 days, at most 50 searches per night.
+4. Wrong-audio findings appear in the nightly email as well as on the Audit page.
+5. No per-rule re-run setting; a full audit is a Maintenance-page option.
+6. The subtitle kinds that count, and their order, are set per rule (`subtitle_types`).

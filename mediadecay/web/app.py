@@ -14,7 +14,7 @@ from mediadecay.engine import sync_managed_media
 from mediadecay.models import ActionLog, Rule, Trigger
 from mediadecay.clients import sonarr, radarr, medusa
 
-from sqlalchemy import select, desc
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import joinedload
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,8 @@ _ACTION_STYLES = {
     "confirm_cancelled": ("Kept (confirmation cancelled)", "tag-keep"),
     "show_kept_ongoing": ("Kept (show ongoing)", "tag-keep"),
     "rule_retired": ("Rule retired", "tag-muted"),
+    "audit_selection": ("Audit: tracks selected", "tag-keep"),
+    "audit_subtitles_added": ("Audit: subtitles added", "tag-keep"),
     "rule_orphaned": ("Rule retired (target gone)", "tag-muted"),
     "keep": ("Keep", "tag-keep"),
     "orphan": ("Orphan", "tag-orphan"),
@@ -290,6 +292,14 @@ def create_app() -> Flask:
                 parts.append(f"method: {data['method']}")
             if "library" in data:
                 parts.append(f"library: {data['library']}")
+            if "audio" in data:
+                parts.append(f"audio {data['audio']}")
+            if data.get("subtitles"):
+                parts.append(f"{data['subtitles']} subtitles on")
+            if "users" in data:
+                parts.append(f"{data['users']} users")
+            if "language" in data:
+                parts.append(f"{data['language']} subtitles")
             if parts:
                 return " · ".join(parts)
             return " · ".join(f"{k}: {v}" for k, v in data.items())
@@ -527,6 +537,180 @@ def create_app() -> Flask:
         db.close()
         return redirect(url_for("rules_list"))
 
+    # --- Audit (phase 1): rules and results ---------------------------------
+
+    def _audit_form_values(form):
+        """The rule settings from a submitted form, normalized."""
+        def _list(name):
+            return ",".join(x.strip().lower() for x in form.get(name, "").split(",") if x.strip())
+        return {
+            "scope": form.get("scope", "library"),
+            "plex_library": form.get("plex_library") or None,
+            "plex_rating_key": form.get("plex_rating_key") or None,
+            "media_title": form.get("media_title") or None,
+            "audio_languages": _list("audio_languages"),
+            "if_no_preferred_audio": form.get("if_no_preferred_audio", "report"),
+            "subtitles": form.get("subtitles", "off"),
+            "subtitle_language": form.get("subtitle_language", "").strip().lower(),
+            "subtitle_types": _list("subtitle_types"),
+            "set_selection": "set_selection" in form,
+            "fetch_subtitles": "fetch_subtitles" in form,
+            "enabled": "enabled" in form,
+        }
+
+    def _audit_rule_errors(values, rule_id=None):
+        from mediadecay import audit as audit_mod
+        from mediadecay.models import AuditRule
+        errors = audit_mod.validate_settings(values)
+        if values["scope"] == "library" and not values["plex_library"]:
+            errors.append("Choose a library")
+        if values["scope"] in ("show", "movie") and not values["plex_rating_key"]:
+            errors.append("A show or movie rule needs an item; start it from Browse")
+        if values["scope"] not in ("library", "show", "movie"):
+            errors.append("Scope: library, show or movie")
+        db = get_session()
+        try:
+            q = db.query(AuditRule).filter(AuditRule.scope == values["scope"])
+            if values["scope"] == "library":
+                q = q.filter(AuditRule.plex_library == values["plex_library"])
+            else:
+                q = q.filter(AuditRule.plex_rating_key == values["plex_rating_key"])
+            if rule_id is not None:
+                q = q.filter(AuditRule.id != rule_id)
+            if q.first() is not None:
+                errors.append("This target already has an audit rule; edit that one instead")
+        finally:
+            db.close()
+        return errors
+
+    def _audit_form(rule, values=None, errors=()):
+        from mediadecay.clients import plex as plex_client
+        try:
+            libraries = [n for n, t in plex_client.get_libraries() if t in ("show", "movie")]
+        except Exception:
+            libraries = []
+        if values is None:
+            if rule is not None:
+                values = {c: getattr(rule, c) for c in (
+                    "scope", "plex_library", "plex_rating_key", "media_title", "audio_languages",
+                    "if_no_preferred_audio", "subtitles", "subtitle_language", "subtitle_types",
+                    "set_selection", "fetch_subtitles", "enabled")}
+            else:
+                values = {"scope": request.args.get("scope", "library"),
+                          "plex_library": request.args.get("plex_library"),
+                          "plex_rating_key": request.args.get("plex_rating_key"),
+                          "media_title": request.args.get("media_title"),
+                          "audio_languages": "eng", "if_no_preferred_audio": "report",
+                          "subtitles": "off", "subtitle_language": "eng",
+                          "subtitle_types": "full,sdh", "set_selection": True,
+                          "fetch_subtitles": False, "enabled": True}
+        return render_template("audit_rule_form.html", rule=rule, values=values,
+                               errors=list(errors), libraries=libraries)
+
+    @app.route("/audit")
+    @login_required
+    def audit_page():
+        from mediadecay import audit as audit_mod
+        from mediadecay.models import AuditFile, AuditRule
+        status = request.args.get("status") or None
+        rule_filter = request.args.get("rule", type=int)
+        db = get_session()
+        try:
+            rules = db.query(AuditRule).order_by(AuditRule.scope, AuditRule.plex_library,
+                                                 AuditRule.media_title).all()
+            counts = dict(db.query(AuditFile.status, func.count()).group_by(AuditFile.status).all())
+            q = db.query(AuditFile).filter(AuditFile.status.in_(audit_mod.ATTENTION))
+            if status in audit_mod.ATTENTION:
+                q = q.filter(AuditFile.status == status)
+            if rule_filter:
+                q = q.filter(AuditFile.rule_id == rule_filter)
+            problems = q.order_by(AuditFile.status, AuditFile.title).limit(500).all()
+            db.expunge_all()
+        finally:
+            db.close()
+        return render_template("audit.html", rules=rules, counts=counts, problems=problems,
+                               status=status, rule_filter=rule_filter,
+                               labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION)
+
+    @app.route("/audit/rules/new", methods=["GET", "POST"])
+    @login_required
+    def audit_rule_new():
+        from mediadecay.models import AuditRule
+        if request.method == "GET":
+            return _audit_form(None)
+        values = _audit_form_values(request.form)
+        if values["scope"] == "library":
+            values["plex_rating_key"] = values["media_title"] = None
+        else:
+            values["plex_library"] = None
+        errors = _audit_rule_errors(values)
+        if errors:
+            return _audit_form(None, values, errors)
+        db = get_session()
+        try:
+            db.add(AuditRule(**values))
+            db.commit()
+        finally:
+            db.close()
+        return redirect(url_for("audit_page"))
+
+    @app.route("/audit/rules/<int:rule_id>/edit", methods=["GET", "POST"])
+    @login_required
+    def audit_rule_edit(rule_id):
+        from mediadecay.models import AuditRule
+        db = get_session()
+        try:
+            rule = db.get(AuditRule, rule_id)
+            if rule is None:
+                return redirect(url_for("audit_page"))
+            if request.method == "GET":
+                return _audit_form(rule)
+            values = _audit_form_values(request.form)
+            # The target of an existing rule does not change.
+            for key in ("scope", "plex_library", "plex_rating_key", "media_title"):
+                values[key] = getattr(rule, key)
+            errors = _audit_rule_errors(values, rule_id=rule.id)
+            if errors:
+                return _audit_form(rule, values, errors)
+            for key, value in values.items():
+                setattr(rule, key, value)
+            db.commit()
+        finally:
+            db.close()
+        return redirect(url_for("audit_page"))
+
+    @app.route("/audit/rules/<int:rule_id>/delete", methods=["POST"])
+    @login_required
+    def audit_rule_delete(rule_id):
+        from mediadecay.models import AuditFile, AuditRule
+        db = get_session()
+        try:
+            rule = db.get(AuditRule, rule_id)
+            if rule is not None:
+                # Its results go; the record of which users already had their tracks
+                # set (audit_selections) stays, so a later rule never sets them twice.
+                db.query(AuditFile).filter(AuditFile.rule_id == rule.id).delete()
+                db.delete(rule)
+                db.commit()
+        finally:
+            db.close()
+        return redirect(url_for("audit_page"))
+
+    @app.route("/audit/rules/<int:rule_id>/apply-existing", methods=["POST"])
+    @login_required
+    def audit_rule_apply_existing(rule_id):
+        from mediadecay.models import AuditRule
+        db = get_session()
+        try:
+            rule = db.get(AuditRule, rule_id)
+            if rule is not None:
+                rule.apply_to_existing = True
+                db.commit()
+                flash("Existing files will get their tracks set once, at the next audit.", "info")
+        finally:
+            db.close()
+        return redirect(url_for("audit_page"))
+
     _orphan_task = {"running": False, "results": None}
     _orphan_lock = threading.Lock()
 
@@ -577,7 +761,7 @@ def create_app() -> Flask:
 
     # Background task state
     _task_lock = threading.Lock()
-    _task = {"running": False, "report": None, "error": None, "mode": None}
+    _task = {"running": False, "report": None, "audit": None, "error": None, "mode": None}
 
     def _run_task(dry_run):
         from mediadecay.engine import (
@@ -593,6 +777,7 @@ def create_app() -> Flask:
             outcome = run_maintenance_cycle(dry_run=dry_run)
             with _task_lock:
                 _task["report"] = outcome.report
+                _task["audit"] = outcome.audit
         except Exception as e:
             with _task_lock:
                 _task["error"] = str(e)
@@ -601,27 +786,72 @@ def create_app() -> Flask:
         with _task_lock:
             _task["running"] = False
 
+    def _run_audit_task(dry_run):
+        from mediadecay import audit as audit_mod
+        from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
+        if not acquire_maintenance_lock():
+            with _task_lock:
+                _task["error"] = "Maintenance already running"
+                _task["running"] = False
+            return
+        try:
+            result = audit_mod.run_audit(dry_run=dry_run, full=True)
+            with _task_lock:
+                _task["audit"] = result
+        except Exception as e:
+            with _task_lock:
+                _task["error"] = str(e)
+        finally:
+            release_maintenance_lock()
+        with _task_lock:
+            _task["running"] = False
+
+    def _start_task(mode):
+        """Start a background task; returns False if one is already running."""
+        with _task_lock:
+            if _task["running"]:
+                return False
+            _task.update(running=True, report=None, audit=None, error=None, mode=mode)
+        if mode in ("audit_full", "audit_preview"):
+            target, args = _run_audit_task, (mode == "audit_preview",)
+        else:
+            target, args = _run_task, (mode == "preview",)
+        threading.Thread(target=target, args=args, daemon=True).start()
+        return True
+
+    def _preview_page(running=False):
+        with _task_lock:
+            report, audit_result, error, mode = _task["report"], _task["audit"], _task["error"], _task["mode"]
+        if running:
+            report = audit_result = error = None
+        from mediadecay import audit as audit_mod
+        return render_template("preview.html", report=report, error=error, running=running,
+                               ran=mode == "run", audit=audit_result,
+                               audit_only=mode in ("audit_full", "audit_preview"),
+                               audit_lines=audit_mod.summary_lines(audit_result))
+
+    @app.route("/audit/full", methods=["POST"])
+    @login_required
+    def audit_full():
+        _start_task("audit_full")
+        return _preview_page(running=True)
+
     @app.route("/preview")
     @login_required
     def preview():
         mode = request.args.get("mode")
         with _task_lock:
-            if _task["running"]:
-                return render_template("preview.html", report=None, error=None, ran=False, running=True)
-            if _task["report"] is not None and mode is None:
-                report = _task["report"]
-                ran = _task["mode"] == "run"
-                return render_template("preview.html", report=report, error=_task["error"], ran=ran, running=False)
-        if mode in ("preview", "run"):
-            with _task_lock:
-                _task["running"] = True
-                _task["report"] = None
-                _task["error"] = None
-                _task["mode"] = mode
-            dry_run = mode == "preview"
-            threading.Thread(target=_run_task, args=(dry_run,), daemon=True).start()
-            return render_template("preview.html", report=None, error=None, ran=False, running=True)
-        return render_template("preview.html", report=None, error=None, ran=False, running=False)
+            running = _task["running"]
+            has_result = _task["report"] is not None or _task["audit"] is not None
+        if running:
+            return _preview_page(running=True)
+        if mode in ("preview", "run", "audit_preview"):
+            _start_task(mode)
+            return _preview_page(running=True)
+        if has_result:
+            return _preview_page()
+        return render_template("preview.html", report=None, error=None, ran=False, running=False,
+                               audit=None, audit_only=False, audit_lines=[])
 
     @app.route("/preview/status")
     @login_required
@@ -637,23 +867,13 @@ def create_app() -> Flask:
     @app.route("/preview/results")
     @login_required
     def preview_results():
-        with _task_lock:
-            report = _task["report"]
-            error = _task["error"]
-            ran = _task["mode"] == "run"
-        return render_template("preview.html", report=report, error=error, ran=ran, running=False)
+        return _preview_page()
 
     @app.route("/run", methods=["POST"])
     @login_required
     def run_now():
-        with _task_lock:
-            if not _task["running"]:
-                _task["running"] = True
-                _task["report"] = None
-                _task["error"] = None
-                _task["mode"] = "run"
-                threading.Thread(target=_run_task, args=(False,), daemon=True).start()
-        return render_template("preview.html", report=None, error=None, ran=False, running=True)
+        _start_task("run")
+        return _preview_page(running=True)
 
     @app.route("/browse")
     @login_required

@@ -12,7 +12,7 @@ from mediadecay import notify
 log = logging.getLogger("mediadecay")
 
 
-def _format_report(report: EngineReport, dry_run: bool, expired=()) -> str:
+def _format_report(report: EngineReport, dry_run: bool, expired=(), audit_report=None) -> str:
     lines = []
     mode = "DRY RUN" if dry_run else "LIVE"
     lines.append(f"=== MediaDecay Maintenance [{mode}] ===\n")
@@ -47,6 +47,9 @@ def _format_report(report: EngineReport, dry_run: bool, expired=()) -> str:
         lines.append(f"\nErrors ({len(report.errors)}):")
         for e in report.errors:
             lines.append(f"  - {e}")
+
+    from mediadecay.audit import summary_lines
+    lines += summary_lines(audit_report, bullet="-")
 
     return "\n".join(lines)
 
@@ -94,7 +97,7 @@ def main():
         report = outcome.report
 
         # Report
-        summary = _format_report(report, dry_run, outcome.expired_deletions)
+        summary = _format_report(report, dry_run, outcome.expired_deletions, outcome.audit)
         log.info(summary)
 
         # Notify

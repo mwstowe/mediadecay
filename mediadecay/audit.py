@@ -1,0 +1,550 @@
+"""Audit, phase 1: play media in the right language with the right subtitles.
+
+Per audit rule: pick the audio and subtitle tracks Plex should play, set that once
+per file and Plex user (users can change it afterwards), and fetch subtitles that
+are missing. Language is judged from the tracks' tags only; nothing is deleted or
+re-downloaded. See docs/audit-phase1.md.
+"""
+import json
+import logging
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from plexapi.exceptions import NotFound
+from sqlalchemy import select, update
+
+from mediadecay.clients import plex
+from mediadecay.db import readonly_session, session_scope
+from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection
+
+log = logging.getLogger(__name__)
+
+SEARCH_INTERVAL = timedelta(days=7)
+SEARCHES_PER_RUN = 50
+KINDS = ("full", "sdh", "forced")
+SUBTITLE_MODES = ("off", "always", "when_audio_not_preferred")
+NO_PREFERRED_AUDIO = ("report", "accept")
+# Statuses that need attention, for the Audit page and the nightly email.
+ATTENTION = ("wrong_audio", "subtitles_missing", "untagged")
+
+# --- languages ---------------------------------------------------------------
+
+# Bibliographic and other alternative ISO 639-2 codes -> the code compared against.
+_SYNONYMS = {
+    "fre": "fra", "ger": "deu", "chi": "zho", "dut": "nld", "cze": "ces", "gre": "ell",
+    "rum": "ron", "per": "fas", "slo": "slk", "alb": "sqi", "arm": "hye", "baq": "eus",
+    "bur": "mya", "geo": "kat", "ice": "isl", "mac": "mkd", "mao": "mri", "wel": "cym",
+    "tib": "bod", "may": "msa", "nob": "nor", "nno": "nor",
+}
+# ISO 639-2 -> ISO 639-1, which Plex's subtitle search takes.
+_ISO1 = {
+    "eng": "en", "jpn": "ja", "fra": "fr", "deu": "de", "spa": "es", "ita": "it",
+    "por": "pt", "nld": "nl", "swe": "sv", "nor": "no", "dan": "da", "fin": "fi",
+    "pol": "pl", "rus": "ru", "zho": "zh", "kor": "ko", "ara": "ar", "heb": "he",
+    "hin": "hi", "tur": "tr", "ces": "cs", "hun": "hu", "ell": "el", "tha": "th",
+    "vie": "vi", "ind": "id", "ukr": "uk", "ron": "ro", "isl": "is", "cat": "ca",
+    "hrv": "hr", "srp": "sr", "slk": "sk", "slv": "sl", "bul": "bg", "msa": "ms",
+    "fas": "fa", "tgl": "tl", "est": "et", "lav": "lv", "lit": "lt",
+}
+_UNTAGGED = {"", "und", "unk", "mis", "zxx"}
+
+
+def norm_lang(code) -> str:
+    c = (code or "").strip().lower()
+    return _SYNONYMS.get(c, c)
+
+
+def iso639_1(code) -> str | None:
+    return _ISO1.get(norm_lang(code))
+
+
+def _langs(value: str) -> list[str]:
+    return [norm_lang(x) for x in (value or "").split(",") if x.strip()]
+
+
+# --- tracks ------------------------------------------------------------------
+
+_TEXT_CODECS = {"srt", "subrip", "ass", "ssa", "webvtt", "vtt", "mov_text", "smi", "text", "txt"}
+_CC = re.compile(r"\bcc\b")
+
+
+def subtitle_kind(stream) -> str:
+    """full, sdh or forced, from Plex's flags and the track title."""
+    title = f"{getattr(stream, 'title', '') or ''} {getattr(stream, 'displayTitle', '') or ''}".lower()
+    if getattr(stream, "forced", False):
+        return "forced"
+    if any(w in title for w in ("forced", "signs", "songs")) and "full" not in title:
+        return "forced"
+    if (getattr(stream, "hearingImpaired", False) or "sdh" in title
+            or "hearing impaired" in title or _CC.search(title)):
+        return "sdh"
+    return "full"
+
+
+def _is_text(stream) -> bool:
+    return (getattr(stream, "codec", "") or "").lower() in _TEXT_CODECS
+
+
+def _is_commentary(stream) -> bool:
+    return "commentary" in (getattr(stream, "title", "") or "").lower()
+
+
+def search_options(kind: str) -> dict:
+    """plexapi searchSubtitles options for one kind of subtitle.
+
+    hearingImpaired: 2 = only SDH, 3 = only non-SDH; forced: 2 = only forced,
+    3 = only non-forced; 0 = no restriction (prefer non-).
+    """
+    return {
+        "full": {"hearingImpaired": 3, "forced": 3},
+        "sdh": {"hearingImpaired": 2, "forced": 3},
+        "forced": {"hearingImpaired": 0, "forced": 2},
+    }[kind]
+
+
+@dataclass
+class Plan:
+    status: str                      # ok / subtitles_missing / wrong_audio / untagged
+    audio: object | None = None      # audio track to select
+    subtitle: object | None = None   # subtitle track to select (None: leave subtitles alone)
+    audio_preferred: bool = False
+    subtitles_needed: bool = False
+    note: str = ""
+
+
+def pick_subtitle(streams, language: str, kinds: list[str]):
+    want = norm_lang(language)
+    matching = [s for s in streams if norm_lang(s.languageCode) == want]
+    for kind in kinds:
+        of_kind = [s for s in matching if subtitle_kind(s) == kind]
+        if of_kind:
+            return sorted(of_kind, key=lambda s: 0 if _is_text(s) else 1)[0]
+    return None
+
+
+def plan_part(part, rule) -> Plan:
+    """Which tracks `part` (one file) should play with under `rule`."""
+    audio = [a for a in part.audioStreams() if not _is_commentary(a)]
+    if not audio:
+        return Plan("untagged", note="no audio tracks")
+
+    wanted = _langs(rule.audio_languages)
+    chosen = None
+    for lang in wanted:
+        of_lang = [a for a in audio if norm_lang(a.languageCode) == lang]
+        if of_lang:
+            chosen = max(of_lang, key=lambda a: getattr(a, "channels", 0) or 0)
+            break
+    preferred = chosen is not None
+    present = sorted({norm_lang(a.languageCode) or "untagged" for a in audio})
+
+    if not preferred:
+        if any(norm_lang(a.languageCode) in _UNTAGGED for a in audio):
+            return Plan("untagged", note=f"audio {', '.join(present)}; untagged tracks, can't tell")
+        if rule.if_no_preferred_audio != "accept":
+            return Plan("wrong_audio", note=f"audio is {', '.join(present)}, wanted {', '.join(wanted)}")
+        chosen = next((a for a in audio if a.selected), audio[0])
+
+    needed = rule.subtitles == "always" or (
+        rule.subtitles == "when_audio_not_preferred" and not preferred)
+    if not needed:
+        return Plan("ok", audio=chosen, audio_preferred=preferred)
+
+    kinds = [k.strip() for k in rule.subtitle_types.split(",") if k.strip()]
+    sub = pick_subtitle(part.subtitleStreams(), rule.subtitle_language, kinds)
+    if sub is None:
+        return Plan("subtitles_missing", audio=chosen, audio_preferred=preferred,
+                    subtitles_needed=True,
+                    note=f"no {rule.subtitle_language} subtitles ({', '.join(kinds)})")
+    return Plan("ok", audio=chosen, subtitle=sub, audio_preferred=preferred, subtitles_needed=True)
+
+
+def validate_settings(s: dict) -> list[str]:
+    """Problems with a rule's settings, as messages; empty when it is valid."""
+    errors = []
+    codes = [x.strip() for x in (s.get("audio_languages") or "").split(",") if x.strip()]
+    if not codes or not all(re.fullmatch(r"[a-zA-Z]{3}", c) for c in codes):
+        errors.append("Audio languages: one or more three-letter codes, e.g. jpn or eng, jpn")
+    if not re.fullmatch(r"[a-zA-Z]{3}", (s.get("subtitle_language") or "").strip()):
+        errors.append("Subtitle language: a three-letter code, e.g. eng")
+    kinds = [x.strip() for x in (s.get("subtitle_types") or "").split(",") if x.strip()]
+    if not kinds or any(k not in KINDS for k in kinds) or len(set(kinds)) != len(kinds):
+        errors.append("Subtitle kinds: some of full, sdh, forced, best first, each once")
+    if s.get("subtitles") not in SUBTITLE_MODES:
+        errors.append("Subtitles: off, always, or when_audio_not_preferred")
+    if s.get("if_no_preferred_audio") not in NO_PREFERRED_AUDIO:
+        errors.append("If no preferred audio: report or accept")
+    return errors
+
+
+# --- the nightly run ---------------------------------------------------------
+
+@dataclass
+class AuditReport:
+    dry_run: bool = False
+    full: bool = False
+    audited: int = 0
+    statuses: Counter = field(default_factory=Counter)
+    attention: list = field(default_factory=list)        # (title, status, note), this run
+    selections: list = field(default_factory=list)       # (title, what, user count)
+    subtitles_added: list = field(default_factory=list)  # titles
+    searches: int = 0
+    open_problems: int = 0
+    users_without_token: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+
+    @property
+    def has_news(self) -> bool:
+        return bool(self.attention or self.selections or self.subtitles_added or self.errors)
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _snapshot(row) -> SimpleNamespace:
+    return SimpleNamespace(**{c.name: getattr(row, c.name) for c in row.__table__.columns})
+
+
+def _covered_videos(rules, report):
+    """(video, rule, title) for every movie and episode an enabled rule covers.
+
+    A show or movie rule beats the library rule. Listing gives each file's part id
+    and size without its tracks, so this is cheap; tracks are only read for files
+    that need auditing.
+    """
+    lib_rules = {r.plex_library: r for r in rules if r.scope == "library" and r.plex_library}
+    item_rules = {str(r.plex_rating_key): r for r in rules
+                  if r.scope in ("show", "movie") and r.plex_rating_key}
+    seen = set()
+
+    def videos(item, rule):
+        if item.type == "show":
+            for ep in item.episodes():
+                yield ep, rule, f"{item.title} - S{(ep.parentIndex or 0):02d}E{(ep.index or 0):02d}"
+        elif item.type in ("movie", "episode"):
+            yield item, rule, item.title
+
+    if lib_rules:
+        for name, kind in plex.get_libraries():
+            if kind not in ("show", "movie") or name not in lib_rules:
+                continue
+            for item in plex.get_library_items(name):
+                key = str(item.ratingKey)
+                seen.add(key)
+                try:
+                    yield from videos(item, item_rules.get(key, lib_rules[name]))
+                except Exception as e:
+                    report.errors.append(f"{item.title}: {e}")
+    if item_rules:
+        server = plex._server()
+        for key, rule in item_rules.items():
+            if key in seen:
+                continue
+            try:
+                item = server.fetchItem(int(key))
+            except NotFound:
+                continue
+            try:
+                yield from videos(item, rule)
+            except Exception as e:
+                report.errors.append(f"{rule.media_title or key}: {e}")
+
+
+def _parts(video):
+    return [p for media in getattr(video, "media", []) for p in media.parts]
+
+
+def _due(part, rule, row, selections, users, full, now) -> bool:
+    if full or row is None:
+        return True
+    if row.rule_id != rule.id or (row.rule_updated_at or datetime.min) < rule.updated_at:
+        return True
+    if row.size != part.size or row.file_path != part.file:
+        return True
+    if (row.status == "subtitles_missing" and rule.fetch_subtitles
+            and (row.next_search_at is None or row.next_search_at <= now)):
+        return True
+    if rule.set_selection and (not row.preexisting or rule.apply_to_existing):
+        for user in users:
+            sel = selections.get((row.part_id, user))
+            if row.audio_stream_id and not (sel and sel.audio_set_at):
+                return True
+            if row.subtitle_stream_id and not (sel and sel.subtitle_set_at):
+                return True
+    return False
+
+
+def _added_utc(video) -> datetime | None:
+    added = getattr(video, "addedAt", None)
+    if added is None:
+        return None
+    # plexapi gives naive local times
+    return (added.astimezone(timezone.utc) if added.tzinfo is None else added).replace(tzinfo=None)
+
+
+def _find_part(item, part_id: str):
+    return next((p for p in _parts(item) if str(p.id) == part_id), None)
+
+
+def _fetch_subtitles(video, part_id: str, rule) -> bool:
+    """Search Plex's subtitle service and download the top result. True if the
+    wanted subtitles are present afterwards."""
+    import time
+    language = iso639_1(rule.subtitle_language)
+    kinds = [k.strip() for k in rule.subtitle_types.split(",") if k.strip()]
+    if not language:
+        log.warning(f"Audit: can't search subtitles for language code {rule.subtitle_language!r}")
+        return False
+    results = video.searchSubtitles(language=language, **search_options(kinds[0]))
+    if not results:
+        return False
+    video.downloadSubtitles(results[0])
+    for attempt in range(10):  # the download finishes in the background
+        video.reload()
+        part = _find_part(video, part_id)
+        if part is not None and pick_subtitle(part.subtitleStreams(), rule.subtitle_language, kinds):
+            return True
+        if attempt < 9:
+            time.sleep(3)
+    return False
+
+
+def _apply_selection(rating_key, part_id, plan, users, selections, eligible_users, dry_run, report):
+    """Set the planned tracks once per user. Returns the users it was (or would be) set for."""
+    done = []
+    for user in eligible_users:
+        sel = selections.get((part_id, user))
+        do_audio = plan.audio is not None and not (sel and sel.audio_set_at)
+        do_sub = plan.subtitle is not None and not (sel and sel.subtitle_set_at)
+        if not (do_audio or do_sub):
+            continue
+        if dry_run:
+            done.append(user)
+            continue
+        audio_at = sub_at = None
+        try:
+            item = plex._user_server(users[user]).fetchItem(int(rating_key))
+            upart = _find_part(item, part_id)
+            if upart is None:
+                raise RuntimeError("file not found for this user")
+            if do_audio:
+                stream = next(a for a in upart.audioStreams() if str(a.id) == str(plan.audio.id))
+                upart.setSelectedAudioStream(stream)
+                audio_at = _utcnow_naive()
+            if do_sub:
+                stream = next(s for s in upart.subtitleStreams() if str(s.id) == str(plan.subtitle.id))
+                upart.setSelectedSubtitleStream(stream)
+                sub_at = _utcnow_naive()
+        except Exception as e:
+            log.warning(f"Audit: could not set tracks for {user}: {e}")
+        if audio_at or sub_at:
+            with session_scope() as s:
+                row = s.execute(select(AuditSelection).where(
+                    AuditSelection.part_id == part_id, AuditSelection.username == user)
+                ).scalar_one_or_none()
+                if row is None:
+                    row = AuditSelection(part_id=part_id, username=user)
+                    s.add(row)
+                row.audio_set_at = row.audio_set_at or audio_at
+                row.subtitle_set_at = row.subtitle_set_at or sub_at
+            selections[(part_id, user)] = SimpleNamespace(
+                audio_set_at=(sel.audio_set_at if sel else None) or audio_at,
+                subtitle_set_at=(sel.subtitle_set_at if sel else None) or sub_at)
+            done.append(user)
+    return done
+
+
+def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report):
+    part_id = str(part.id)
+    plan = plan_part(part, rule)
+
+    first_under_rule = row is None or row.rule_id != rule.id
+    if first_under_rule:
+        added = _added_utc(video)
+        preexisting = bool(rule.first_audited_at is None and added is not None
+                           and added <= rule.created_at)
+    else:
+        preexisting = row.preexisting
+
+    status, note = plan.status, plan.note
+    next_search_at = row.next_search_at if row and not first_under_rule else None
+    searches = row.searches if row else 0
+
+    if plan.status == "subtitles_missing" and rule.fetch_subtitles:
+        search_due = next_search_at is None or next_search_at <= now
+        if search_due and report.searches < SEARCHES_PER_RUN:
+            report.searches += 1
+            if dry_run:
+                note = f"{note}; would search Plex for subtitles"
+            else:
+                searches += 1
+                next_search_at = now + SEARCH_INTERVAL
+                try:
+                    found = _fetch_subtitles(video, part_id, rule)
+                except Exception as e:
+                    found = False
+                    log.warning(f"Audit: subtitle search failed for {title}: {e}")
+                if found:
+                    fresh = _find_part(video, part_id) or part
+                    plan = plan_part(fresh, rule)
+                    if plan.status == "ok":
+                        status, note = "subtitles_added", ""
+                        next_search_at = None
+                        report.subtitles_added.append(title)
+                        with session_scope() as s:
+                            s.add(ActionLog(media_title=title, plex_rating_key=str(video.ratingKey),
+                                            action_taken="audit_subtitles_added",
+                                            details=json.dumps({"language": rule.subtitle_language})))
+
+    if status in ("ok", "subtitles_added", "subtitles_missing") and plan.audio is not None \
+            and rule.set_selection and (not preexisting or rule.apply_to_existing):
+        set_for = _apply_selection(video.ratingKey, part_id, plan, users, selections,
+                                   list(users), dry_run, report)
+        if set_for:
+            what = f"audio {norm_lang(plan.audio.languageCode)}"
+            if plan.subtitle is not None:
+                what += f", {norm_lang(plan.subtitle.languageCode)} subtitles on"
+            report.selections.append((title, what, len(set_for)))
+            if not dry_run:
+                with session_scope() as s:
+                    s.add(ActionLog(
+                        media_title=title, plex_rating_key=str(video.ratingKey),
+                        action_taken="audit_selection",
+                        details=json.dumps({
+                            "audio": norm_lang(plan.audio.languageCode),
+                            "subtitles": norm_lang(plan.subtitle.languageCode) if plan.subtitle else None,
+                            "users": len(set_for)})))
+
+    report.audited += 1
+    report.statuses[status] += 1
+    if status in ATTENTION:
+        report.attention.append((title, status, note))
+
+    if dry_run:
+        return
+    with session_scope() as s:
+        rec = s.execute(select(AuditFile).where(AuditFile.part_id == part_id)).scalar_one_or_none()
+        if rec is None:
+            rec = AuditFile(part_id=part_id)
+            s.add(rec)
+        rec.rating_key = str(video.ratingKey)
+        rec.title = title
+        rec.file_path = part.file
+        rec.size = part.size
+        rec.rule_id = rule.id
+        rec.rule_updated_at = rule.updated_at
+        rec.preexisting = preexisting
+        rec.status = status
+        rec.note = note or None
+        rec.audio_stream_id = str(plan.audio.id) if plan.audio is not None else None
+        rec.subtitle_stream_id = str(plan.subtitle.id) if plan.subtitle is not None else None
+        rec.audited_at = now
+        rec.next_search_at = next_search_at
+        rec.searches = searches
+
+
+def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
+    """Audit the files covered by enabled audit rules.
+
+    Nightly (full=False) only files that are new or changed, whose rule changed, that
+    are due a subtitle search, or still missing a per-user selection. A full audit
+    re-checks every covered file, but never resets a selection already set. A dry
+    run changes nothing in Plex or the database. Without enabled rules, Plex is not
+    contacted at all.
+    """
+    report = AuditReport(dry_run=dry_run, full=full)
+    with readonly_session() as s:
+        rules = [_snapshot(r) for r in s.execute(
+            select(AuditRule).where(AuditRule.enabled == True)  # noqa: E712
+        ).scalars().all()]
+    if not rules:
+        return report
+
+    try:
+        users, report.users_without_token = plex.account_user_tokens()
+    except Exception as e:
+        users = {}
+        report.errors.append(f"Could not get the Plex users' tokens, no selections set: {e}")
+
+    with readonly_session() as s:
+        files = {r.part_id: _snapshot(r) for r in s.execute(select(AuditFile)).scalars().all()}
+        selections = {(r.part_id, r.username): _snapshot(r)
+                      for r in s.execute(select(AuditSelection)).scalars().all()}
+
+    now = _utcnow_naive()
+    try:
+        for video, rule, title in _covered_videos(rules, report):
+            try:
+                work = [p for p in _parts(video)
+                        if _due(p, rule, files.get(str(p.id)), selections, users, full, now)]
+                if not work:
+                    continue
+                video.reload()
+                for listed in work:
+                    part = _find_part(video, str(listed.id)) or listed
+                    _audit_part(video, part, rule, title, files.get(str(part.id)), selections,
+                                users, now, dry_run, report)
+            except Exception as e:
+                log.warning(f"Audit: {title}: {e}")
+                report.errors.append(f"{title}: {e}")
+    except Exception as e:
+        report.errors.append(f"Audit stopped: {e}")
+
+    if not dry_run:
+        # Recording the first audit is not an edit of the rule: keep updated_at as it
+        # is, or every file would look like its rule changed and be re-checked.
+        with session_scope() as s:
+            s.execute(update(AuditRule)
+                      .where(AuditRule.first_audited_at.is_(None), AuditRule.enabled == True)  # noqa: E712
+                      .values(first_audited_at=now, updated_at=AuditRule.updated_at))
+    with readonly_session() as s:
+        report.open_problems = s.query(AuditFile).filter(AuditFile.status.in_(ATTENTION)).count()
+    return report
+
+
+STATUS_LABELS = {
+    "ok": "OK",
+    "subtitles_added": "subtitles added",
+    "subtitles_missing": "subtitles missing",
+    "wrong_audio": "wrong audio",
+    "untagged": "can't tell (untagged)",
+}
+_LIST_LIMIT = 25
+
+
+def _capped(items, fmt, bullet):
+    lines = [f"  {bullet} {fmt(i)}" for i in items[:_LIST_LIMIT]]
+    if len(items) > _LIST_LIMIT:
+        lines.append(f"  {bullet} ... and {len(items) - _LIST_LIMIT} more (see the Audit page)")
+    return lines
+
+
+def summary_lines(report, bullet: str = "•") -> list[str]:
+    """Report lines for the nightly email and the CLI. Empty when there is nothing to say."""
+    if report is None or not (report.audited or report.has_news or report.users_without_token):
+        return []
+    verb = "would be " if report.dry_run else ""
+    head = "Full audit" if report.full else "Audit"
+    lines = [f"\n{head}: {report.audited} file(s) checked"]
+    if report.selections:
+        lines.append(f"Tracks {verb}selected ({len(report.selections)}):")
+        lines += _capped(report.selections, lambda s: f"{s[0]}: {s[1]} ({s[2]} users)", bullet)
+    if report.subtitles_added:
+        lines.append(f"Subtitles added ({len(report.subtitles_added)}):")
+        lines += _capped(report.subtitles_added, str, bullet)
+    if report.attention:
+        lines.append(f"Needs attention ({len(report.attention)}):")
+        lines += _capped(report.attention,
+                         lambda a: f"{a[0]}: {STATUS_LABELS.get(a[1], a[1])}" + (f" ({a[2]})" if a[2] else ""),
+                         bullet)
+    if report.users_without_token:
+        lines.append(f"Users skipped, no Plex token: {', '.join(report.users_without_token)}")
+    if report.errors:
+        lines.append(f"Audit errors ({len(report.errors)}):")
+        lines += _capped(report.errors, str, bullet)
+    lines.append(f"Open audit problems in total: {report.open_problems}")
+    return lines

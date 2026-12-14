@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if rule else "New" }} Audit Rule — MediaDecay{% endblock %}
+{% block content %}
+<h1>{{ "Edit" if rule else "New" }} Audit Rule</h1>
+<p><a href="{{ url_for('audit_page') }}">← Audit</a></p>
+
+{% if errors %}
+<div class="card"><ul class="error" style="margin:0;">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+<form method="post" style="max-width:44rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="scope" value="{{ values.scope }}">
+
+  <p><strong>Applies to:</strong>
+  {% if values.scope == "library" %}
+    {% if rule %}
+      library {{ values.plex_library }}
+      <input type="hidden" name="plex_library" value="{{ values.plex_library or '' }}">
+    {% elif libraries %}
+      <select name="plex_library">
+        {% for name in libraries %}<option value="{{ name }}" {% if name == values.plex_library %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select> (every show or movie in it, unless it has its own audit rule)
+    {% else %}
+      <input type="text" name="plex_library" value="{{ values.plex_library or '' }}" placeholder="library name">
+    {% endif %}
+  {% else %}
+    {{ values.scope }} {{ values.media_title }}
+    <input type="hidden" name="plex_rating_key" value="{{ values.plex_rating_key or '' }}">
+    <input type="hidden" name="media_title" value="{{ values.media_title or '' }}">
+  {% endif %}
+  </p>
+
+  <h3>Audio</h3>
+  <p><label>Preferred languages, best first<br>
+    <input type="text" name="audio_languages" value="{{ values.audio_languages }}" placeholder="jpn or eng, jpn"></label>
+    <br><small style="color:#aaa;">Three-letter codes as Plex shows them: eng, jpn, fra, deu, spa, nor, ...</small></p>
+  <p><label>If none of them is present<br>
+    <select name="if_no_preferred_audio">
+      <option value="report" {% if values.if_no_preferred_audio == "report" %}selected{% endif %}>report it as wrong audio</option>
+      <option value="accept" {% if values.if_no_preferred_audio == "accept" %}selected{% endif %}>accept another language</option>
+    </select></label></p>
+
+  <h3>Subtitles</h3>
+  <p><label>Subtitles must be on<br>
+    <select name="subtitles">
+      <option value="off" {% if values.subtitles == "off" %}selected{% endif %}>never (leave subtitles alone)</option>
+      <option value="always" {% if values.subtitles == "always" %}selected{% endif %}>always</option>
+      <option value="when_audio_not_preferred" {% if values.subtitles == "when_audio_not_preferred" %}selected{% endif %}>only when the audio is not a preferred language</option>
+    </select></label></p>
+  <p><label>Language<br>
+    <input type="text" name="subtitle_language" value="{{ values.subtitle_language }}" placeholder="eng"></label></p>
+  <p><label>Kinds that count, best first<br>
+    <input type="text" name="subtitle_types" value="{{ values.subtitle_types }}" placeholder="full, sdh"></label>
+    <br><small style="color:#aaa;">Any of full, sdh, forced. "full, sdh": regular, else SDH/CC; forced never counts (anime "Signs &amp; Songs").
+    "full, forced": regular over forced. A kind not listed never counts.</small></p>
+
+  <h3>What the audit does</h3>
+  <p><label><input type="checkbox" name="set_selection" {% if values.set_selection %}checked{% endif %}>
+    Set the audio and subtitle tracks for every Plex user, once per new file</label></p>
+  <p><label><input type="checkbox" name="fetch_subtitles" {% if values.fetch_subtitles %}checked{% endif %}>
+    Fetch missing subtitles through Plex (at most once a week per file)</label></p>
+  <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label></p>
+
+  <button type="submit" class="btn btn-primary">{{ "Save" if rule else "Create" }}</button>
+</form>
+{% if not rule %}
+<p style="color:#aaa;font-size:0.85rem;max-width:44rem;">Files this rule already covers when it is created are checked and reported,
+but their tracks are not changed. Use "Apply to existing files" on the Audit page to set them once as well.</p>
+{% endif %}
+{% endblock %}

@@ -110,6 +110,38 @@ Safety features:
 
 **Note on watch status after moves:** Plex watch status is preserved across moves, but the "last watched" timestamp resets to the time of the move (Plex API limitation). This means any "after watched" triggers in the destination library's rules will start their countdown from when the move happened, not when the media was originally watched.
 
+## Audit
+
+Audit rules check that media plays in the right language with the right
+subtitles. They are separate from removal rules, and set on the **Audit** page
+(library rules) or from **Browse** (show and movie rules). The most specific rule
+applies.
+
+Each rule says which audio languages are wanted, best first, and what to do
+without them (report it as wrong audio, or accept another language). It says
+when subtitles must be on (never, always, or only when the audio isn't a preferred
+language), in which language, and which kinds count, best first: `full`, `sdh`,
+`forced`. For example, `full, sdh` never counts forced "Signs & Songs" tracks, and
+`full, forced` prefers regular subtitles over forced ones.
+
+What the audit does:
+
+- **Sets the tracks** in Plex for every Plex user: once per new file and user,
+  so anyone can switch afterwards. Files a rule already covers when it is created
+  are only checked, unless you use "Apply to existing files". A replaced or
+  upgraded file counts as new.
+- **Fetches missing subtitles** through Plex's subtitle search, if the rule
+  allows it: at most once a week per file and 50 searches a night.
+- **Reports** wrong audio, subtitles still missing, and untagged tracks on the
+  Audit page and in the nightly email.
+
+It reads the language tags on each track; it does not listen to the audio or read
+the subtitles, and it never deletes or re-downloads anything. It runs nightly, after
+the removal steps, on files that are new or changed (or whose rule changed). A
+**Full audit** of every covered file is on the Maintenance page, with a preview; it
+never resets tracks already set for a user. Users' tokens come from your Plex
+account automatically; tokens in the config take precedence.
+
 ## Configuration
 
 Copy `config.yaml.example` to `config.yaml` and fill in your values.
@@ -404,6 +436,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info, existing rules |
 | Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete rules with triggers |
+| Audit | Audit rules, and files whose audio or subtitles need attention |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Dry-run preview and live execution with space reporting |
 | Log | Action history |

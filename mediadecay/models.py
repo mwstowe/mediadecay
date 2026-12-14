@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from mediadecay.db import Base
@@ -143,3 +143,68 @@ class MoveState(Base):
     dest_path: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)  # moving_files/adding_dest/removing_source/completed/failed
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AuditRule(Base):
+    """What audio and subtitles a library, show or movie should play with.
+
+    Separate from removal rules. The most specific rule (show or movie over
+    library) applies to an item.
+    """
+    __tablename__ = "audit_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scope: Mapped[str] = mapped_column(String)  # library / show / movie
+    plex_library: Mapped[str | None] = mapped_column(String, nullable=True)
+    plex_rating_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    media_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    audio_languages: Mapped[str] = mapped_column(String, default="eng")  # comma list, best first
+    if_no_preferred_audio: Mapped[str] = mapped_column(String, default="report")  # report / accept
+    subtitle_language: Mapped[str] = mapped_column(String, default="eng")
+    subtitles: Mapped[str] = mapped_column(String, default="off")  # off / always / when_audio_not_preferred
+    subtitle_types: Mapped[str] = mapped_column(String, default="full,sdh")  # comma list, best first
+    set_selection: Mapped[bool] = mapped_column(Boolean, default=True)
+    fetch_subtitles: Mapped[bool] = mapped_column(Boolean, default=False)
+    apply_to_existing: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_audited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class AuditFile(Base):
+    """The last audit result for one file (a Plex media part)."""
+    __tablename__ = "audit_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    part_id: Mapped[str] = mapped_column(String, unique=True)
+    rating_key: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    file_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rule_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Covered by the rule when the rule was created: checked, but its selection is
+    # only set if the rule says "apply to existing files".
+    preexisting: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String)  # ok / subtitles_added / subtitles_missing / wrong_audio / untagged
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The tracks the audit picked, so a missing per-user selection can be spotted
+    # without asking Plex again.
+    audio_stream_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    subtitle_stream_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    audited_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    next_search_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    searches: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AuditSelection(Base):
+    """When the audit set a file's tracks for one Plex user. Each is set once."""
+    __tablename__ = "audit_selections"
+    __table_args__ = (UniqueConstraint("part_id", "username"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    part_id: Mapped[str] = mapped_column(String)
+    username: Mapped[str] = mapped_column(String)
+    audio_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    subtitle_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

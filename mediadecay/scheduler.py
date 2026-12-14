@@ -109,8 +109,13 @@ def format_summary(outcome, dry_run: bool) -> tuple[str, bool]:
         for e in report.errors:
             lines.append(f"  • {e}")
 
+    from mediadecay.audit import summary_lines
+    audit_report = getattr(outcome, "audit", None)
+    lines += summary_lines(audit_report)
+
     has_news = bool(deletions or moves or pending or orphaned_rules or expired
-                    or activated or report.removed_collections or report.errors)
+                    or activated or report.removed_collections or report.errors
+                    or (audit_report is not None and audit_report.has_news))
     return "\n".join(lines), has_news
 
 

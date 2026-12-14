@@ -291,6 +291,37 @@ def user_token(username: str) -> str | None:
     return None
 
 
+def account_user_tokens() -> tuple[dict[str, str], list[str]]:
+    """A token for every user of this server, and the names without one.
+
+    The owner uses the main token. Each shared or managed user gets the token in the
+    config if there is one, otherwise the one Plex issues for this server. Users
+    Plex has no token for (for example, without access to this server) are returned
+    as missing.
+    """
+    cfg = get_config()["plex"]
+    configured = cfg.get("user_tokens") or {}
+    server = _server()
+    account = server.myPlexAccount()
+    tokens = {account.username: cfg["token"]}
+    missing = []
+    for user in account.users():
+        name = user.username or user.title
+        token = configured.get(name)
+        if not token:
+            try:
+                token = user.get_token(server.machineIdentifier)
+            except Exception:
+                token = None
+        if token:
+            tokens[name] = token
+        else:
+            missing.append(name)
+    for name, token in configured.items():
+        tokens.setdefault(name, token)
+    return tokens, sorted(missing)
+
+
 _missing_token_warned: set[str] = set()
 
 
