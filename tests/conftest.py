@@ -116,3 +116,11 @@ def _no_real_plex_owner_lookup(monkeypatch):
         raise RuntimeError("Plex.tv is not available in tests")
     monkeypatch.setattr(plex_client, "owner_username", _unavailable)
     plex_client._missing_token_warned.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_listening(monkeypatch):
+    """Never run ffmpeg or whisper-cli on files from a test: behave as if they are
+    not installed unless a test says otherwise."""
+    from mediadecay import speech
+    monkeypatch.setattr(speech, "available", lambda: False)

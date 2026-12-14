@@ -31,6 +31,12 @@ medusa:
 # tmdb:
 #   api_key: "YOUR_TMDB_KEY"
 
+# Optional. Audit: listening to untagged audio needs whisper.cpp
+# (app-accessibility/whisper-cpp and app-accessibility/whisper-cpp-model-base).
+# audit:
+#   whisper_model: /usr/share/whisper.cpp/models/ggml-base.bin
+#   whisper_threads: 4
+
 ombi:
   url: http://127.0.0.1:5000
   api_key: "YOUR_OMBI_KEY"

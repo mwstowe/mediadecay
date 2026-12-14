@@ -140,8 +140,9 @@ What the audit does:
 - **Reports** wrong audio, subtitles still missing, and untagged tracks on the
   Audit page and in the nightly email.
 
-It reads the language tags on each track; it does not listen to the audio or read
-the subtitles, and it never deletes or re-downloads anything. It runs nightly, after
+It reads the language tags on each track. Audio without a tag is identified by
+listening to three short clips, if whisper.cpp is installed (see
+docs/audit-phase1.md). It never changes, deletes or re-downloads media. It runs nightly, after
 the removal steps, on files that are new or changed (or whose rule changed). A
 **Full audit** of every covered file is on the Maintenance page, with a preview; it
 never resets tracks already set for a user. Users' tokens come from your Plex

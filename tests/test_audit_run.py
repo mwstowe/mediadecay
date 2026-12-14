@@ -668,6 +668,98 @@ def test_without_line_counts_the_label_decides(db, engine_mod, fake):
     assert report.statuses["subtitles_missing"] == 1
 
 
+# --- untagged audio, by listening ---
+
+@pytest.fixture
+def ears(monkeypatch):
+    heard = {}
+    calls = []
+
+    def detect(path, index, duration_ms):
+        calls.append((path, index))
+        return heard.get((path, index), (None, 0.0))
+    monkeypatch.setattr(audit.speech, "available", lambda: True)
+    monkeypatch.setattr(audit.speech, "detect", detect)
+    return SimpleNamespace(heard=heard, calls=calls)
+
+
+def _untagged(pid=1, key=100):
+    a = A(11, None)
+    a.index = 1
+    return Video(key, "Web Rip", [Part(pid, [a], [S(21, "eng")])])
+
+
+def test_untagged_audio_heard_as_japanese_is_ok_and_selected(db, engine_mod, fake, ears):
+    p = fake({"Anime": [_untagged()]})
+    ears.heard[("/media/1.mkv", 1)] = ("jpn", 0.96)
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.statuses["ok"] == 1 and not report.attention
+    assert {(kind, sid) for _, _, kind, sid in p.set} == {("audio", 11), ("subtitle", 21)}
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert row.note == "audio untagged; sounds like jpn"
+        assert row.audio_detected == '{"1": "jpn"}'
+
+
+def test_listened_to_once(db, engine_mod, fake, ears):
+    fake({"Anime": [_untagged()]})
+    ears.heard[("/media/1.mkv", 1)] = ("jpn", 0.96)
+    _rule(db)
+
+    audit.run_audit()
+    audit.run_audit(full=True)
+
+    assert ears.calls == [("/media/1.mkv", 1)]
+
+
+def test_an_english_dub_heard_is_wrong_audio(db, engine_mod, fake, ears):
+    p = fake({"Anime": [_untagged()]})
+    ears.heard[("/media/1.mkv", 1)] = ("eng", 0.97)
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.attention[0][1] == "wrong_audio" and p.set == []
+
+
+def test_not_sure_stays_untagged_and_is_not_asked_again(db, engine_mod, fake, ears):
+    fake({"Anime": [_untagged()]})
+    _rule(db)
+
+    assert audit.run_audit().statuses["untagged"] == 1
+    audit.run_audit(full=True)
+    assert len(ears.calls) == 1
+
+
+def test_listening_is_limited_per_run(db, engine_mod, fake, ears, monkeypatch):
+    monkeypatch.setattr(audit, "DETECT_PER_RUN", 1)
+    fake({"Anime": [_untagged(pid=1, key=100), _untagged(pid=2, key=200)]})
+    _rule(db)
+
+    assert audit.run_audit().detections == 1
+    audit.run_audit()
+
+    assert sorted(path for path, _ in ears.calls) == ["/media/1.mkv", "/media/2.mkv"]
+
+
+def test_a_file_without_audio_is_not_rechecked_nightly(db, engine_mod, fake, ears):
+    fake({"Anime": [Video(100, "Broken", [Part(1, [])])]})
+    _rule(db)
+
+    assert audit.run_audit().statuses["untagged"] == 1
+    assert audit.run_audit().audited == 0 and ears.calls == []
+
+
+def test_without_whisper_nothing_is_heard(db, engine_mod, fake):
+    fake({"Anime": [_untagged()]})
+    _rule(db)
+
+    assert audit.run_audit().statuses["untagged"] == 1
+
+
 def test_episode_titles_name_the_show(db, engine_mod, fake):
     show = Show(500, "Dub", [Video(501, "Pilot", [Part(5, [A(11, "eng")])], vtype="episode",
                                    show="Dub", s=1, e=2)])

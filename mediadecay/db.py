@@ -171,6 +171,7 @@ def _migrate():
         _add_col("audit_selections", "subtitle_stopgap", "BOOLEAN", "0")
         _add_col("audit_files", "original_language", "VARCHAR", "NULL")
         _add_col("audit_files", "subtitle_lines", "TEXT", "NULL")
+        _add_col("audit_files", "audio_detected", "TEXT", "NULL")
         _drop_col("audit_rules", "apply_to_existing")
         _drop_col("audit_rules", "first_audited_at")
         _drop_col("audit_files", "preexisting")

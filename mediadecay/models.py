@@ -196,6 +196,8 @@ class AuditFile(Base):
     # Lines per subtitle track ({"stream index": lines}), kept so a file whose tracks
     # had to be read to count them is read once.
     subtitle_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Languages heard on untagged audio tracks ({"stream index": code or null}).
+    audio_detected: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class AuditSelection(Base):

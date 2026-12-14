@@ -82,6 +82,29 @@ nightly. When proper subtitles turn up, the audit switches each user to them onc
 only users who still have the stop-gap selected; a user who picked something else
 keeps it.
 
+### Untagged audio: listening (1.5.0)
+
+An audio track tagged `und` (or not tagged) can't be matched to a language from its
+tag. When whisper.cpp is installed (`app-accessibility/whisper-cpp` and
+`app-accessibility/whisper-cpp-model-base` from stowe-verlay), the audit listens:
+three 30-second clips at 25%, 50% and 75% of the file, cut with ffmpeg, through
+whisper's language detection (multilingual base model). A language is accepted when at
+least two clips agree with confidence 0.8 or more and no confident clip disagrees;
+otherwise the file stays "can't tell (untagged)". About 2 seconds a clip on zou.
+
+The answer is kept with the file's audit result, so a file is listened to once (again
+only when it is replaced), at most 100 files a night; files over the limit wait for the
+next night. The audit then treats the track as that language (a Japanese one is OK
+under a Japanese rule, an English dub is wrong audio) and notes "audio untagged;
+sounds like jpn". The media file itself is not changed (writing the tag is planned as
+a rule option: mkvpropedit for MKV, an in-place edit of the 2-byte `mdhd` language for
+MP4). Config: `audit.whisper_model` (default
+`/usr/share/whisper.cpp/models/ggml-base.bin`), `audit.whisper_threads` (default 4).
+
+Measured on zou before release: tagged controls came out right (English 0.95, Japanese
+0.99, French 0.99), and untagged Attack on Titan, Initial D, Mr. Osomatsu and Slime
+episodes were all Japanese at 0.95 to 1.00.
+
 ### The four examples
 
 | Example | Rule | Phase 1 result |
@@ -176,6 +199,7 @@ audio and subtitles really contain (phase 3), and checking files are complete (p
 4. Wrong-audio findings appear in the nightly email as well as on the Audit page.
 5. No per-rule re-run setting; a full audit is a Maintenance-page option.
 6. The subtitle kinds that count, and their order, are set per rule (`subtitle_types`).
+12. Untagged audio is identified by listening (whisper.cpp), stored, file untouched (1.5.0).
 11. The forced pattern reads the track's own name, and also applies when no audio is in
     the track's language; no relabelling next to a labelled full track (1.4.2).
 10. Files without line-count tags have their subtitle tracks read once to count them,
