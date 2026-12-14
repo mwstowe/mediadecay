@@ -265,6 +265,12 @@ def create_app() -> Flask:
         return f"{value:.1f} PB"
 
     app.add_template_filter(action_label, "action_label")
+
+    @app.template_filter("lang_names")
+    def lang_names(value):
+        """"original,eng" -> "Original language, English"."""
+        from mediadecay import languages
+        return ", ".join(languages.name(x.strip()) for x in (value or "").split(",") if x.strip())
     app.add_template_filter(action_class, "action_class")
 
     @app.template_filter("format_details")
@@ -542,19 +548,28 @@ def create_app() -> Flask:
     # --- Audit (phase 1): rules and results ---------------------------------
 
     def _audit_form_values(form):
-        """The rule settings from a submitted form, normalized."""
-        def _list(name):
-            return ",".join(x.strip().lower() for x in form.get(name, "").split(",") if x.strip())
+        """The rule settings from a submitted form, as the form sent them.
+
+        The choices come from dropdowns (audio_1..3, kind_1..3). Empty trailing
+        choices are dropped; a gap ("jpn", "", "eng") is kept so validation can
+        refuse it. Values are not lower-cased or guessed at: anything the form
+        doesn't offer is refused by validate_settings.
+        """
+        def _choices(prefix):
+            raw = [form.get(f"{prefix}_{i}", "").strip() for i in (1, 2, 3)]
+            while raw and not raw[-1]:
+                raw.pop()
+            return ",".join(raw)
         return {
             "scope": form.get("scope", "library"),
             "plex_library": form.get("plex_library") or None,
             "plex_rating_key": form.get("plex_rating_key") or None,
             "media_title": form.get("media_title") or None,
-            "audio_languages": _list("audio_languages"),
+            "audio_languages": _choices("audio"),
             "if_no_preferred_audio": form.get("if_no_preferred_audio", "report"),
             "subtitles": form.get("subtitles", "off"),
-            "subtitle_language": form.get("subtitle_language", "").strip().lower(),
-            "subtitle_types": _list("subtitle_types"),
+            "subtitle_language": form.get("subtitle_language", "").strip(),
+            "subtitle_types": _choices("kind"),
             "set_selection": "set_selection" in form,
             "fetch_subtitles": "fetch_subtitles" in form,
             "enabled": "enabled" in form,
@@ -606,8 +621,17 @@ def create_app() -> Flask:
                           "subtitles": "off", "subtitle_language": "eng",
                           "subtitle_types": "full,sdh", "set_selection": True,
                           "fetch_subtitles": False, "enabled": True}
+        from mediadecay import languages
+
+        def _padded(value):
+            items = [x.strip() for x in (value or "").split(",")] if value else []
+            return (items + ["", "", ""])[:3]
         return render_template("audit_rule_form.html", rule=rule, values=values,
-                               errors=list(errors), libraries=libraries)
+                               errors=list(errors), libraries=libraries,
+                               audio_choices=_padded(values.get("audio_languages")),
+                               kind_choices=_padded(values.get("subtitle_types")),
+                               language_choices=languages.choices(),
+                               language_codes=set(languages.LANGUAGES))
 
     @app.route("/audit")
     @login_required

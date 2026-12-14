@@ -26,9 +26,9 @@ can have a removal rule and an audit rule without one overriding the other.
 
 | Setting | Values | Meaning |
 |---|---|---|
-| `audio_languages` | ordered list, e.g. `jpn` or `eng` | Preferred audio, best first. Three-letter codes as Plex reports them. |
+| `audio_languages` | up to 3 choices, best first, picked from a list: a language, or Original language (1.4.0) | Preferred audio. Stored as codes, e.g. `jpn` or `original,eng`. See audit-original-language.md. |
 | `if_no_preferred_audio` | `report` / `accept` | No track in a preferred language: report it as wrong audio, or accept another language (then subtitles decide). |
-| `subtitle_language` | e.g. `eng` | The subtitle language wanted. |
+| `subtitle_language` | picked from a list, e.g. English (`eng`) | The subtitle language wanted: the viewer's language. |
 | `subtitles` | `off` / `always` / `when_audio_differs` | When subtitles must be on. `off` means the audit leaves subtitles alone. `when_audio_differs` turns them on when the picked audio is not in the subtitle language, and off when it is (e.g. audio `jpn, eng`, subtitles `eng`: Japanese plays with English subtitles, English plays without). |
 | `subtitle_types` | ordered list of `full`, `sdh`, `forced`; default `full, sdh` | Which kinds of subtitle track count, best first. A kind not listed is only a stop-gap (see below). |
 | `set_selection` | on / off | Set the selected tracks in Plex for every user. |

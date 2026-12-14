@@ -716,3 +716,49 @@ def test_one_broken_item_does_not_stop_the_rest(db, engine_mod, fake):
 
     assert any("Bad" in e for e in report.errors)
     assert {pid for _, pid, *_ in p.set} == {2}
+
+
+# --- original language ---
+
+class _Originals:
+    answers = {}
+
+    def __init__(self, errors=None):
+        self.looked_up = []
+
+    def lookup(self, item):
+        return self.answers.get(item.ratingKey, (None, "unknown")), "test"
+
+
+def test_original_language_rule_sets_once_and_again_when_the_original_changes(
+        db, engine_mod, fake, monkeypatch):
+    film = Video(100, "Film", [Part(1, [A(11, "deu", selected=True), A(12, "fra"), A(13, "eng")],
+                                   [S(21, "eng")])])
+    p = fake({"Movies": [film]})
+    monkeypatch.setattr(audit, "OriginalLanguages", _Originals)
+    monkeypatch.setattr(_Originals, "lookup", lambda self, item: (
+        {100: "fra"}.get(item.ratingKey), "test"))
+    _rule(db, plex_library="Movies", audio_languages="original", subtitles="when_audio_differs")
+
+    audit.run_audit()
+    assert {(kind, sid) for _, _, kind, sid in p.set} == {("audio", 12), ("subtitle", 21)}
+
+    p.set.clear()
+    audit.run_audit()
+    assert p.set == [], "once"
+
+    # the lookup now says English (e.g. corrected on TMDB): set once more
+    monkeypatch.setattr(_Originals, "lookup", lambda self, item: ("eng", "test"))
+    report = audit.run_audit()
+    assert report.audited == 1
+    assert {(kind, sid) for _, _, kind, sid in p.set} == {("audio", 13), ("subtitle", 0)}
+
+
+def test_no_lookups_without_original_language_rules(db, engine_mod, fake, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("no original-language lookups for rules that don't ask for it")
+    monkeypatch.setattr(audit, "OriginalLanguages", boom)
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    assert audit.run_audit().audited == 1

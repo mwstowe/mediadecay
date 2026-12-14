@@ -15,8 +15,8 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   {% for r in rules %}
   <tr>
     <td>{{ r.scope | capitalize }}: {{ r.media_title or r.plex_library }}</td>
-    <td>{{ r.audio_languages }}{% if r.if_no_preferred_audio == "accept" %} <span style="color:#aaa;">(or any)</span>{% endif %}</td>
-    <td>{% if r.subtitles == "off" %}<span style="color:#aaa;">left alone</span>{% else %}{{ r.subtitle_language }} ({{ r.subtitle_types }}){% if r.subtitles == "when_audio_differs" %}, off for {{ r.subtitle_language }} audio{% endif %}{% endif %}</td>
+    <td>{{ r.audio_languages | lang_names }}{% if r.if_no_preferred_audio == "accept" %} <span style="color:#aaa;">(or any)</span>{% endif %}</td>
+    <td>{% if r.subtitles == "off" %}<span style="color:#aaa;">left alone</span>{% else %}{{ r.subtitle_language | lang_names }} ({{ r.subtitle_types }}){% if r.subtitles == "when_audio_differs" %}, off for {{ r.subtitle_language | lang_names }} audio{% endif %}{% endif %}</td>
     <td style="font-size:0.85rem;">{% if r.set_selection %}set tracks{% endif %}{% if r.set_selection and r.fetch_subtitles %} · {% endif %}{% if r.fetch_subtitles %}fetch subtitles{% endif %}</td>
     <td>{{ "✓" if r.enabled else "✗" }}</td>
     <td style="white-space:nowrap;">

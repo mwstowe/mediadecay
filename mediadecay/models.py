@@ -191,6 +191,8 @@ class AuditFile(Base):
     audited_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     next_search_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     searches: Mapped[int] = mapped_column(Integer, default=0)
+    # The title's original language this was audited with (rules that ask for it).
+    original_language: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class AuditSelection(Base):
@@ -209,3 +211,13 @@ class AuditSelection(Base):
     subtitle_stopgap: Mapped[bool] = mapped_column(Boolean, default=False)
     audio_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     subtitle_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class OriginalLanguage(Base):
+    """A cached TMDB answer: the original language of a movie or show."""
+    __tablename__ = "original_languages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String, unique=True)  # tmdb:movie:123 / tmdb:tv:456
+    language: Mapped[str | None] = mapped_column(String, nullable=True)  # None: not known
+    looked_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

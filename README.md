@@ -117,8 +117,10 @@ subtitles. They are separate from removal rules, and set on the **Audit** page
 (library rules) or from **Browse** (show and movie rules). The most specific rule
 applies.
 
-Each rule says which audio languages are wanted, best first, and what to do
-without them (report it as wrong audio, or accept another language). It says
+Each rule says which audio languages are wanted, best first (up to three, picked
+from a list; "Original language" picks each title's own language, from Radarr,
+Sonarr, Medusa's production country, or TMDB if a `tmdb.api_key` is set), and what
+to do without them (report it as wrong audio, or accept another language). It says
 when subtitles must be on (never, always, or when the audio isn't in the
 subtitle language, otherwise off), in which language, and which kinds count, best
 first: `full`, `sdh`, `forced`. For example, `full, sdh` wants regular or SDH

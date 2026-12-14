@@ -16,9 +16,9 @@ def client(web_client, monkeypatch):
     return web_client
 
 
-GOOD = {"scope": "library", "plex_library": "Anime", "audio_languages": "jpn",
+GOOD = {"scope": "library", "plex_library": "Anime", "audio_1": "jpn",
         "if_no_preferred_audio": "report", "subtitles": "always", "subtitle_language": "eng",
-        "subtitle_types": "full, sdh", "set_selection": "on", "enabled": "on"}
+        "kind_1": "full", "kind_2": "sdh", "set_selection": "on", "enabled": "on"}
 
 
 def _post(client, url, **fields):
@@ -50,12 +50,66 @@ def test_create_a_library_rule(db, client):
 
 
 def test_invalid_settings_are_rejected_and_explained(db, client):
-    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_languages="japanese", subtitle_types="full,sub"))
+    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_1="japanese", kind_2="sub"))
 
     assert r.status_code == 200
     page = r.get_data(as_text=True)
-    assert "three-letter codes" in page and "full, sdh, forced" in page
+    assert "japanese is not a listed language" in page and "Full, SDH or Forced" in page
     assert _rules(db) == []
+
+
+@pytest.mark.parametrize("spelling", ["Original", "Orig", "org", "ORIGINAL", "Eng", "en"])
+def test_only_the_forms_own_values_are_accepted(db, client, spelling):
+    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_1=spelling))
+
+    assert r.status_code == 200 and "pick one from the list" in r.get_data(as_text=True)
+    assert _rules(db) == []
+
+
+def test_choices_must_be_filled_in_order(db, client):
+    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_1="jpn", audio_2="", audio_3="eng"))
+
+    assert "fill the choices in order" in r.get_data(as_text=True)
+    assert _rules(db) == []
+
+
+def test_a_language_at_most_once(db, client):
+    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_1="original", audio_2="original"))
+
+    assert "at most once" in r.get_data(as_text=True)
+    assert _rules(db) == []
+
+
+def test_original_language_rule(db, client):
+    r = _post(client, "/audit/rules/new", **dict(GOOD, audio_1="original", audio_2="eng",
+                                                 subtitles="when_audio_differs"))
+
+    assert r.status_code in (302, 303)
+    (rule,) = _rules(db)
+    assert rule.audio_languages == "original,eng"
+    page = client.get("/audit").get_data(as_text=True)
+    assert "Original language, English" in page
+
+
+def test_the_form_offers_dropdowns_not_typing(client):
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+
+    assert '<select name="audio_1">' in page and '<option value="original"' in page
+    assert ">French (fra)<" in page and '<select name="subtitle_language">' in page
+    assert '<select name="kind_1">' in page
+    assert 'name="audio_languages"' not in page, "no free-text language field"
+    assert "the language the title was made in" in page
+
+
+def test_an_unknown_stored_code_is_shown_so_the_rule_can_be_fixed(db, client):
+    with db.session_scope() as s:
+        s.add(AuditRule(scope="library", plex_library="Anime", audio_languages="xyz",
+                        subtitle_language="eng", subtitles="always", subtitle_types="full"))
+    rid = _rules(db)[0].id
+
+    page = client.get(f"/audit/rules/{rid}/edit").get_data(as_text=True)
+
+    assert "xyz (unknown code: pick a listed language)" in page
 
 
 def test_one_rule_per_target(db, client):
@@ -84,8 +138,8 @@ def test_edit_a_rule(db, client):
     before = rule.updated_at
 
     time.sleep(0.01)
-    _post(client, f"/audit/rules/{rule.id}/edit", **dict(GOOD, audio_languages="jpn,eng",
-                                                        subtitle_types="full,forced", fetch_subtitles="on"))
+    _post(client, f"/audit/rules/{rule.id}/edit", **dict(GOOD, audio_2="eng",
+                                                        kind_2="forced", fetch_subtitles="on"))
 
     rule = _rules(db)[0]
     assert rule.audio_languages == "jpn,eng" and rule.subtitle_types == "full,forced"

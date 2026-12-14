@@ -18,6 +18,8 @@ from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
 from mediadecay.clients import plex
+from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
+from mediadecay.original_language import OriginalLanguages
 from mediadecay.db import readonly_session, session_scope
 from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection
 
@@ -30,7 +32,9 @@ KINDS = ("full", "sdh", "forced")
 SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
 # Statuses that need attention, for the Audit page and the nightly email.
-ATTENTION = ("wrong_audio", "subtitles_missing", "untagged")
+ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown")
+MAX_AUDIO_CHOICES = 3
+MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
 # minute and at least this share of the largest other subtitle track's lines.
 # Measured: forced (signs/songs) 2-3 a minute, full 13-25.
@@ -39,33 +43,7 @@ FULL_SHARE = 0.5
 
 # --- languages ---------------------------------------------------------------
 
-# Bibliographic and other alternative ISO 639-2 codes -> the code compared against.
-_SYNONYMS = {
-    "fre": "fra", "ger": "deu", "chi": "zho", "dut": "nld", "cze": "ces", "gre": "ell",
-    "rum": "ron", "per": "fas", "slo": "slk", "alb": "sqi", "arm": "hye", "baq": "eus",
-    "bur": "mya", "geo": "kat", "ice": "isl", "mac": "mkd", "mao": "mri", "wel": "cym",
-    "tib": "bod", "may": "msa", "nob": "nor", "nno": "nor",
-}
-# ISO 639-2 -> ISO 639-1, which Plex's subtitle search takes.
-_ISO1 = {
-    "eng": "en", "jpn": "ja", "fra": "fr", "deu": "de", "spa": "es", "ita": "it",
-    "por": "pt", "nld": "nl", "swe": "sv", "nor": "no", "dan": "da", "fin": "fi",
-    "pol": "pl", "rus": "ru", "zho": "zh", "kor": "ko", "ara": "ar", "heb": "he",
-    "hin": "hi", "tur": "tr", "ces": "cs", "hun": "hu", "ell": "el", "tha": "th",
-    "vie": "vi", "ind": "id", "ukr": "uk", "ron": "ro", "isl": "is", "cat": "ca",
-    "hrv": "hr", "srp": "sr", "slk": "sk", "slv": "sl", "bul": "bg", "msa": "ms",
-    "fas": "fa", "tgl": "tl", "est": "et", "lav": "lv", "lit": "lt",
-}
 _UNTAGGED = {"", "und", "unk", "mis", "zxx"}
-
-
-def norm_lang(code) -> str:
-    c = (code or "").strip().lower()
-    return _SYNONYMS.get(c, c)
-
-
-def iso639_1(code) -> str | None:
-    return _ISO1.get(norm_lang(code))
 
 
 def _langs(value: str) -> list[str]:
@@ -195,17 +173,38 @@ def pick_subtitle(streams, language: str, kinds: list[str], looks_full=frozenset
     return None
 
 
-def plan_part(part, rule, looks_full=frozenset()) -> Plan:
+def uses_original(rule) -> bool:
+    return ORIGINAL in _langs(rule.audio_languages)
+
+
+def _wanted_audio(rule, original):
+    """[(label, track languages that count)] in the rule's order. "original" becomes
+    the title's original language, or is skipped while that is unknown."""
+    wanted = []
+    for lang in _langs(rule.audio_languages):
+        if lang == ORIGINAL:
+            if original:
+                wanted.append((f"original ({original})", original_matches(original)))
+        else:
+            wanted.append((lang, {lang}))
+    return wanted
+
+
+def plan_part(part, rule, looks_full=frozenset(), original=None) -> Plan:
     """Which tracks `part` (one file) should play with under `rule`. `looks_full`:
-    ids of tracks labelled forced that are really full (mislabelled_forced)."""
+    ids of tracks labelled forced that are really full (mislabelled_forced).
+    `original`: the title's original language, for a rule that asks for it."""
     audio = [a for a in part.audioStreams() if not _is_commentary(a)]
     if not audio:
         return Plan("untagged", note="no audio tracks")
 
-    wanted = _langs(rule.audio_languages)
+    wanted_langs = _wanted_audio(rule, original)
+    if not wanted_langs:  # only "original", and it is not known
+        return Plan("original_unknown", note="original language unknown")
+    wanted = [label for label, _ in wanted_langs]
     chosen = None
-    for lang in wanted:
-        of_lang = [a for a in audio if norm_lang(a.languageCode) == lang]
+    for _, langs in wanted_langs:
+        of_lang = [a for a in audio if norm_lang(a.languageCode) in langs]
         if of_lang:
             chosen = max(of_lang, key=lambda a: getattr(a, "channels", 0) or 0)
             break
@@ -242,17 +241,36 @@ def plan_part(part, rule, looks_full=frozenset()) -> Plan:
     return Plan("ok", audio=chosen, subtitle=sub, audio_preferred=preferred, subtitles_needed=True)
 
 
+def _entries(value: str) -> list[str]:
+    """A stored list, keeping empty entries so gaps ("jpn,,eng") can be refused."""
+    value = (value or "").strip()
+    return [x.strip() for x in value.split(",")] if value else []
+
+
 def validate_settings(s: dict) -> list[str]:
-    """Problems with a rule's settings, as messages; empty when it is valid."""
+    """Problems with a rule's settings, as messages; empty when it is valid.
+
+    Only the form's own values pass: listed language codes (lower case) and
+    "original". Anything else, such as "Orig" or "xx", is refused, not guessed at.
+    """
     errors = []
-    codes = [x.strip() for x in (s.get("audio_languages") or "").split(",") if x.strip()]
-    if not codes or not all(re.fullmatch(r"[a-zA-Z]{3}", c) for c in codes):
-        errors.append("Audio languages: one or more three-letter codes, e.g. jpn or eng, jpn")
-    if not re.fullmatch(r"[a-zA-Z]{3}", (s.get("subtitle_language") or "").strip()):
-        errors.append("Subtitle language: a three-letter code, e.g. eng")
-    kinds = [x.strip() for x in (s.get("subtitle_types") or "").split(",") if x.strip()]
-    if not kinds or any(k not in KINDS for k in kinds) or len(set(kinds)) != len(kinds):
-        errors.append("Subtitle kinds: some of full, sdh, forced, best first, each once")
+    audio = _entries(s.get("audio_languages"))
+    if not audio or not all(audio):
+        errors.append("Audio: choose a 1st choice, and fill the choices in order")
+    elif len(audio) > MAX_AUDIO_CHOICES:
+        errors.append(f"Audio: at most {MAX_AUDIO_CHOICES} choices")
+    elif any(a != ORIGINAL and a not in LANGUAGES for a in audio):
+        bad = ", ".join(a for a in audio if a != ORIGINAL and a not in LANGUAGES)
+        errors.append(f"Audio: {bad} is not a listed language; pick one from the list")
+    elif len(set(audio)) != len(audio):
+        errors.append("Audio: each language (and Original language) at most once")
+    if (s.get("subtitle_language") or "").strip() not in LANGUAGES:
+        errors.append("Subtitle language: pick one from the list")
+    kinds = _entries(s.get("subtitle_types"))
+    if not kinds or not all(kinds):
+        errors.append("Subtitle kinds: choose a 1st choice, and fill the choices in order")
+    elif any(k not in KINDS for k in kinds) or len(set(kinds)) != len(kinds):
+        errors.append("Subtitle kinds: Full, SDH or Forced, each at most once")
     if s.get("subtitles") not in SUBTITLE_MODES:
         errors.append("Subtitles: off, always, or when_audio_differs")
     if s.get("if_no_preferred_audio") not in NO_PREFERRED_AUDIO:
@@ -260,13 +278,15 @@ def validate_settings(s: dict) -> list[str]:
     return errors
 
 
-def track_settings(rule) -> str:
+def track_settings(rule, original=None) -> str:
     """The rule settings that decide which tracks are picked, normalized.
 
     The audit sets a file's tracks once per user and per value of this: editing
     these settings sets every file once more, other edits don't. Equivalent
     spellings (case, spaces, fre/fra) give the same value, and the subtitle
-    language and kinds are left out while subtitles are off.
+    language and kinds are left out while subtitles are off. For a rule asking for
+    the original language, the title's original language is part of it, so a
+    changed (or newly found) original language sets the title's files once more.
     """
     subtitles = (rule.subtitles or "off").strip()
     parts = {
@@ -278,6 +298,8 @@ def track_settings(rule) -> str:
         parts["subtitle_language"] = norm_lang(rule.subtitle_language)
         parts["subtitle_types"] = ",".join(
             k.strip().lower() for k in (rule.subtitle_types or "").split(",") if k.strip())
+    if ORIGINAL in _langs(rule.audio_languages):
+        parts["original"] = original or "?"
     return json.dumps(parts, sort_keys=True)
 
 
@@ -330,9 +352,9 @@ def _covered_videos(rules, report):
     def videos(item, rule):
         if item.type == "show":
             for ep in item.episodes():
-                yield ep, rule, f"{item.title} - S{(ep.parentIndex or 0):02d}E{(ep.index or 0):02d}"
+                yield ep, rule, f"{item.title} - S{(ep.parentIndex or 0):02d}E{(ep.index or 0):02d}", item
         elif item.type in ("movie", "episode"):
-            yield item, rule, item.title
+            yield item, rule, item.title, item
 
     if lib_rules:
         for name, kind in plex.get_libraries():
@@ -364,8 +386,10 @@ def _parts(video):
     return [p for media in getattr(video, "media", []) for p in media.parts]
 
 
-def _due(part, rule, row, selections, users, full, now) -> bool:
+def _due(part, rule, row, selections, users, full, now, original=None) -> bool:
     if full or row is None:
+        return True
+    if uses_original(rule) and getattr(row, "original_language", None) != original:
         return True
     if row.rule_id != rule.id or (row.rule_updated_at or datetime.min) < rule.updated_at:
         return True
@@ -375,7 +399,7 @@ def _due(part, rule, row, selections, users, full, now) -> bool:
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
     if rule.set_selection:
-        settings = track_settings(rule)
+        settings = track_settings(rule, original)
         for user in users:
             sel = _set_for(selections.get((row.part_id, user)), settings)
             if sel is not None and getattr(sel, "subtitle_stopgap", False):
@@ -510,10 +534,11 @@ def _looks_full(video, part, rule) -> frozenset:
     return found
 
 
-def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report):
+def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
+                original=None):
     part_id = str(part.id)
     looks_full = _looks_full(video, part, rule)
-    plan = plan_part(part, rule, looks_full)
+    plan = plan_part(part, rule, looks_full, original)
 
     first_under_rule = row is None or row.rule_id != rule.id
     status, note = plan.status, plan.note
@@ -536,7 +561,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                     log.warning(f"Audit: subtitle search failed for {title}: {e}")
                 if found:
                     fresh = _find_part(video, part_id) or part
-                    plan = plan_part(fresh, rule, looks_full)
+                    plan = plan_part(fresh, rule, looks_full, original)
                     if plan.status == "ok":
                         status, note = "subtitles_added", ""
                         next_search_at = None
@@ -548,7 +573,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
 
     if status in ("ok", "subtitles_added", "subtitles_missing") and plan.audio is not None \
             and rule.set_selection:
-        set_for = _apply_selection(video.ratingKey, part_id, plan, track_settings(rule),
+        set_for = _apply_selection(video.ratingKey, part_id, plan, track_settings(rule, original),
                                    users, selections, dry_run)
         if set_for:
             what = f"audio {norm_lang(plan.audio.languageCode)}"
@@ -598,6 +623,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audited_at = now
         rec.next_search_at = next_search_at
         rec.searches = searches
+        rec.original_language = original if uses_original(rule) else None
 
 
 def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
@@ -629,18 +655,23 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                       for r in s.execute(select(AuditSelection)).scalars().all()}
 
     now = _utcnow_naive()
+    originals = OriginalLanguages(report.errors) if any(uses_original(r) for r in rules) else None
     try:
-        for video, rule, title in _covered_videos(rules, report):
+        for video, rule, title, item in _covered_videos(rules, report):
             try:
+                original = None
+                if originals is not None and uses_original(rule):
+                    original, _source = originals.lookup(item)
                 work = [p for p in _parts(video)
-                        if _due(p, rule, files.get(str(p.id)), selections, users, full, now)]
+                        if _due(p, rule, files.get(str(p.id)), selections, users, full, now,
+                                original)]
                 if not work:
                     continue
                 video.reload()
                 for listed in work:
                     part = _find_part(video, str(listed.id)) or listed
                     _audit_part(video, part, rule, title, files.get(str(part.id)), selections,
-                                users, now, dry_run, report)
+                                users, now, dry_run, report, original)
             except Exception as e:
                 log.warning(f"Audit: {title}: {e}")
                 report.errors.append(f"{title}: {e}")
@@ -658,6 +689,7 @@ STATUS_LABELS = {
     "subtitles_missing": "subtitles missing",
     "wrong_audio": "wrong audio",
     "untagged": "can't tell (untagged)",
+    "original_unknown": "original language unknown",
 }
 _LIST_LIMIT = 25
 

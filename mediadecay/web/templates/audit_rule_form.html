@@ -32,9 +32,20 @@
   </p>
 
   <h3>Audio</h3>
-  <p><label>Preferred languages, best first<br>
-    <input type="text" name="audio_languages" value="{{ values.audio_languages }}" placeholder="jpn or eng, jpn"></label>
-    <br><small style="color:#aaa;">Three-letter codes as Plex shows them: eng, jpn, fra, deu, spa, nor, ...</small></p>
+  <p>Preferred audio, best first. <strong>Original language</strong> is the language the title was made in:
+  from Radarr or Sonarr, else Medusa's production country, else TMDB (if a TMDB key is set up).
+  Add a 2nd choice for when the original is unknown or not in the file.</p>
+  {% set audio_labels = ["1st choice", "2nd choice", "3rd choice"] %}
+  {% for i in range(3) %}
+  {% set current = audio_choices[i] %}
+  <p><label>{{ audio_labels[i] }}<br>
+    <select name="audio_{{ i + 1 }}">
+      {% if i > 0 %}<option value="" {% if not current %}selected{% endif %}>(none)</option>{% endif %}
+      <option value="original" {% if current == "original" %}selected{% endif %}>Original language</option>
+      {% for code, label in language_choices %}<option value="{{ code }}" {% if current == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      {% if current and current != "original" and current not in language_codes %}<option value="{{ current }}" selected>{{ current }} (unknown code: pick a listed language)</option>{% endif %}
+    </select></label></p>
+  {% endfor %}
   <p><label>If none of them is present<br>
     <select name="if_no_preferred_audio">
       <option value="report" {% if values.if_no_preferred_audio == "report" %}selected{% endif %}>report it as wrong audio</option>
@@ -48,12 +59,23 @@
       <option value="always" {% if values.subtitles == "always" %}selected{% endif %}>always</option>
       <option value="when_audio_differs" {% if values.subtitles == "when_audio_differs" %}selected{% endif %}>when the audio is not in the subtitle language, otherwise off</option>
     </select></label></p>
-  <p><label>Language<br>
-    <input type="text" name="subtitle_language" value="{{ values.subtitle_language }}" placeholder="eng"></label></p>
-  <p><label>Kinds that count, best first<br>
-    <input type="text" name="subtitle_types" value="{{ values.subtitle_types }}" placeholder="full, sdh"></label>
-    <br><small style="color:#aaa;">Any of full, sdh, forced. "full, sdh": regular, else SDH/CC (anime "Signs &amp; Songs" tracks are forced).
-    "full, forced": regular over forced. A kind not listed is only used until a listed one is there.</small></p>
+  <p><label>Language (the viewer's language)<br>
+    <select name="subtitle_language">
+      {% for code, label in language_choices %}<option value="{{ code }}" {% if values.subtitle_language == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      {% if values.subtitle_language not in language_codes %}<option value="{{ values.subtitle_language }}" selected>{{ values.subtitle_language }} (unknown code: pick a listed language)</option>{% endif %}
+    </select></label></p>
+  <p>Kinds that count, best first. <strong>Full</strong>: regular subtitles. <strong>SDH</strong>: also describe sounds (CC).
+  <strong>Forced</strong>: only signs, songs and foreign dialogue (anime "Signs &amp; Songs").
+  A kind not chosen is only used until a chosen one is there.</p>
+  {% set kind_labels = ["1st choice", "2nd choice", "3rd choice"] %}
+  {% for i in range(3) %}
+  {% set current = kind_choices[i] %}
+  <p><label>{{ kind_labels[i] }}<br>
+    <select name="kind_{{ i + 1 }}">
+      {% if i > 0 %}<option value="" {% if not current %}selected{% endif %}>(none)</option>{% endif %}
+      {% for code, label in [("full", "Full"), ("sdh", "SDH"), ("forced", "Forced")] %}<option value="{{ code }}" {% if current == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label></p>
+  {% endfor %}
 
   <h3>What the audit does</h3>
   <p><label><input type="checkbox" name="set_selection" {% if values.set_selection %}checked{% endif %}>

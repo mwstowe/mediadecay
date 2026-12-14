@@ -25,6 +25,12 @@ medusa:
   # (insecure — prefer installing a valid/trusted certificate instead).
   # verify_ssl: false
 
+# Optional. Audit rules asking for a title's original language use Radarr, Sonarr and
+# Medusa's production country first; TMDB only for titles those can't settle. A free
+# key from https://www.themoviedb.org/settings/api (the v3 key or the v4 read token).
+# tmdb:
+#   api_key: "YOUR_TMDB_KEY"
+
 ombi:
   url: http://127.0.0.1:5000
   api_key: "YOUR_OMBI_KEY"

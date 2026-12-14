@@ -1,6 +1,8 @@
 # Audit: original-language audio, and picking languages from a list
 
-Status: design, not built. Planned for 1.4.0.
+Status: built in 1.4.0. Measured on zou before release: 278 of 284 Plex titles get an
+original language without TMDB (Radarr 138, Sonarr 50, Medusa country 90); the 6
+unknown are five 3D movies Radarr doesn't manage and Looney Tunes (no country).
 
 ## What it is for
 
@@ -70,9 +72,10 @@ nightly run makes at most 50 TMDB requests.
 
 The rule's track settings say `Original`, not the language it resolved to, so a
 changed lookup (a TMDB correction, a show moved from Medusa to Sonarr) would not set
-the tracks again by itself. Decision to make when building: include the resolved
-language in the per-file fingerprint (a changed answer sets that title once more), or
-not. Leaning towards including it.
+the tracks again by itself. Decided: the resolved language is part of the
+track settings for rules that use `Original`, so a changed (or newly found) answer
+sets that title's files once more. Rules without `Original` keep the same track
+settings as before, so upgrading sets nothing again.
 
 ## Picking languages in the form
 
@@ -86,9 +89,9 @@ error-prone and gives no guidance. Instead:
 - **Subtitle language:** one dropdown of the same languages (no "Original").
 - **Subtitle kinds:** the same pattern, three dropdowns of Full / SDH / Forced, since
   the typed list has the same problem.
-- **The list of languages:** the ones the audit can map (the ISO 639-2 table it already
-  uses for subtitle search, about 45), plus any language found on a track in the
-  library that isn't in it, shown by code. Names are English names.
+- **The list of languages:** 64 languages by English name (mediadecay/languages.py).
+  Not built: adding languages found on library tracks that aren't in the list; a
+  stored code outside the list is shown as "(unknown code)" instead.
 - **Guidance on the form:** one line per field. Audio: "Original language: the language
   the title was made in, from Radarr, Sonarr, or Medusa's country (TMDB if set up).
   Add a 2nd choice for when it's unknown or missing." Subtitles: what each kind is.
