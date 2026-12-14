@@ -52,12 +52,12 @@
     <input type="text" name="subtitle_language" value="{{ values.subtitle_language }}" placeholder="eng"></label></p>
   <p><label>Kinds that count, best first<br>
     <input type="text" name="subtitle_types" value="{{ values.subtitle_types }}" placeholder="full, sdh"></label>
-    <br><small style="color:#aaa;">Any of full, sdh, forced. "full, sdh": regular, else SDH/CC; forced never counts (anime "Signs &amp; Songs").
-    "full, forced": regular over forced. A kind not listed never counts.</small></p>
+    <br><small style="color:#aaa;">Any of full, sdh, forced. "full, sdh": regular, else SDH/CC (anime "Signs &amp; Songs" tracks are forced).
+    "full, forced": regular over forced. A kind not listed is only used until a listed one is there.</small></p>
 
   <h3>What the audit does</h3>
   <p><label><input type="checkbox" name="set_selection" {% if values.set_selection %}checked{% endif %}>
-    Set the audio and subtitle tracks for every Plex user, once per new file</label></p>
+    Set the audio and subtitle tracks for every Plex user, once per file</label></p>
   <p><label><input type="checkbox" name="fetch_subtitles" {% if values.fetch_subtitles %}checked{% endif %}>
     Fetch missing subtitles through Plex (at most once a week per file)</label></p>
   <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label></p>
