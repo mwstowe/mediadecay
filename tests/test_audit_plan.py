@@ -206,10 +206,34 @@ def test_a_track_labelled_full_beats_one_relabelled():
     assert p.subtitle.id == 2
 
 
+def test_a_labelled_full_image_track_beats_a_relabelled_text_track():
+    subs = [Si(1, "eng", 2, codec="ass", forced=True), Si(2, "eng", 3, codec="pgs")]
+    p = audit.plan_part(part([A(1, "jpn")], subs), rule(**ANIME), looks_full=frozenset({1}))
+
+    assert p.subtitle.id == 2
+
+
 def test_pattern_streaming_release_english_flagged_forced():
     subs = [Si(1, "eng", 2, title="English", forced=True), Si(2, "ara", 3), Si(3, "spa", 4)]
 
     assert audit.full_by_pattern(subs, "eng") == {1}
+
+
+def test_pattern_ignores_plexs_display_title():
+    """Plex's displayTitle says "English Forced" for every forced-flagged track."""
+    s = Si(1, "eng", 2, title="English", forced=True)
+    s.displayTitle = "English Forced"
+
+    assert audit.full_by_pattern([s, Si(2, "ara", 3), Si(3, "spa", 4)], "eng") == {1}
+
+
+def test_pattern_forced_english_on_a_japanese_only_file_is_dialogue():
+    alone = [Si(1, "eng", 2, title="English", forced=True)]
+
+    assert audit.full_by_pattern(alone, "eng", ["jpn"]) == {1}
+    assert audit.full_by_pattern(alone, "eng", ["jpn", "eng"]) == frozenset(), \
+        "with English audio it may be signs for the dub"
+    assert audit.full_by_pattern(alone, "eng") == frozenset(), "audio unknown"
 
 
 @pytest.mark.parametrize("subs", [

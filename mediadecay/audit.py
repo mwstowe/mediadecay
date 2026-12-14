@@ -170,9 +170,9 @@ def pick_subtitle(streams, language: str, kinds: list[str], looks_full=frozenset
     for kind in kinds:
         of_kind = [s for s in matching if subtitle_kind(s, looks_full) == kind]
         if of_kind:
-            # text before image; a track labelled right before one relabelled
-            return sorted(of_kind, key=lambda s: (0 if _is_text(s) else 1,
-                                                  1 if s.id in looks_full else 0))[0]
+            # a track labelled right before one relabelled, then text before image
+            return sorted(of_kind, key=lambda s: (1 if s.id in looks_full else 0,
+                                                  0 if _is_text(s) else 1))[0]
     return None
 
 
@@ -547,22 +547,27 @@ def count_lines(path) -> dict[int, int]:
 _FORCED_WORDS = ("forced", "signs", "songs")
 
 
-def full_by_pattern(streams, language) -> frozenset:
-    """Without line counts: a track flagged forced (by the flag alone, its title says
-    nothing about forced, signs or songs) that is the only track in its language, in a
-    file where at least two other languages have regular tracks, counts as full.
-    Streaming releases (SPY x FAMILY) flag their one English track like this."""
+def full_by_pattern(streams, language, audio_languages=()) -> frozenset:
+    """Without line counts: a track flagged forced by the flag alone (its own name
+    says nothing about forced, signs or songs; Plex's displayTitle always adds
+    "Forced", so it isn't read) that is the only track in its language counts as full
+    when either
+    - at least two other languages have regular tracks (streaming releases flag their
+      one English track like this: SPY x FAMILY, Tokyo Revengers), or
+    - no audio track is in its language: forced subtitles go with audio in their own
+      language (signs for a dub), so on a Japanese-only file they are the dialogue."""
     want = norm_lang(language)
     mine = [s for s in streams if norm_lang(s.languageCode) == want]
     if len(mine) != 1:
         return frozenset()
     s = mine[0]
-    title = f"{getattr(s, 'title', '') or ''} {getattr(s, 'displayTitle', '') or ''}".lower()
+    title = (getattr(s, "title", "") or "").lower()
     if not getattr(s, "forced", False) or any(w in title for w in _FORCED_WORDS):
         return frozenset()
     others = {norm_lang(o.languageCode) for o in streams
               if o is not s and _labelled_kind(o) != "forced"}
-    return frozenset({s.id}) if len(others) >= 2 else frozenset()
+    no_audio_in_it = bool(audio_languages) and want not in {norm_lang(a) for a in audio_languages}
+    return frozenset({s.id}) if len(others) >= 2 or no_audio_in_it else frozenset()
 
 
 def _looks_full(video, part, rule, row, report):
@@ -576,9 +581,11 @@ def _looks_full(video, part, rule, row, report):
         return frozenset(), None
     streams = part.subtitleStreams()
     want = norm_lang(rule.subtitle_language)
-    candidates = [s for s in streams
-                  if norm_lang(s.languageCode) == want and _labelled_kind(s) == "forced"]
-    if not candidates:
+    mine = [s for s in streams if norm_lang(s.languageCode) == want]
+    candidates = [s for s in mine if _labelled_kind(s) == "forced"]
+    if not candidates or any(_labelled_kind(s) != "forced" for s in mine):
+        # nothing to relabel, or a track labelled full/SDH is there: use that one
+        # (typeset "Signs & Songs" ASS tracks can have thousands of lines)
         return frozenset(), None
 
     counts, keep = None, None
@@ -603,7 +610,8 @@ def _looks_full(video, part, rule, row, report):
 
     found = set(mislabelled_forced(streams, counts, getattr(video, "duration", None)))
     if all(counts.get(getattr(c, "index", None)) is None for c in candidates):
-        found |= full_by_pattern(streams, want)
+        found |= full_by_pattern(streams, want,
+                                 [a.languageCode for a in part.audioStreams()])
     if found:
         log.info(f"Audit: {part.file}: subtitle tracks {sorted(found)} are labelled forced "
                  "but are full subtitles")

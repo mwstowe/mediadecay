@@ -624,6 +624,40 @@ def test_spy_x_family_pattern_counts_as_full_when_reading_fails(db, engine_mod, 
     assert {sid for _, _, kind, sid in p.set if kind == "subtitle"} == {21}
 
 
+def test_no_relabelling_when_a_full_track_is_labelled(db, engine_mod, fake):
+    """My Hero Academia S01E02: typeset ASS tracks with ~21,000 lines, one of them
+    "Songs + Signs", next to a PGS "R1 Retail" full track."""
+    subs = [S(31, "eng", codec="ass", forced=True), S(32, "eng", title="Songs + Signs", codec="ass"),
+            S(33, "eng", title="R1 Retail", codec="pgs"),
+            S(34, "eng", title="R1 Retail, Songs + Signs", codec="pgs")]
+    for i, s in enumerate(subs):
+        s.index = 3 + i
+    v = Video(100, "MHA", [Part(1, [A(11, "jpn"), A(12, "eng")], subs)])
+    v.duration = 25 * 60000
+    p = fake({"Anime": [v]})
+    p.lines["/media/1.mkv"] = {3: 21218, 4: 20893, 5: 651, 6: 88}
+    _rule(db)
+
+    audit.run_audit()
+
+    assert {sid for _, _, kind, sid in p.set if kind == "subtitle"} == {33}
+    assert p.reads == []
+
+
+def test_tokyo_revengers_only_english_track_flagged_forced(db, engine_mod, fake, monkeypatch):
+    """No tags, reading not possible this run, Japanese audio only: the pattern decides."""
+    monkeypatch.setattr(audit, "COUNT_READS_PER_RUN", 0)
+    eng = S(21, "eng", title="English", codec="ass", forced=True)
+    eng.index = 2
+    eng.displayTitle = "English Forced"
+    v = Video(100, "TR", [Part(1, [A(11, "jpn")], [eng])])
+    p = fake({"Anime": [v]})
+    _rule(db)
+
+    assert audit.run_audit().statuses["ok"] == 1
+    assert {sid for _, _, kind, sid in p.set if kind == "subtitle"} == {21}
+
+
 def test_without_line_counts_the_label_decides(db, engine_mod, fake):
     v = _forced_only()
     fake({"Anime": [v]})
