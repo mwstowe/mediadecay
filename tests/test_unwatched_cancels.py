@@ -136,7 +136,12 @@ def test_still_watched_item_is_deleted_as_before(db, engine_mod, env):
     assert _pa(db).confirmed is True
 
 
+def _tokens_for(db, *users):
+    db.get_config()["plex"]["user_tokens"] = {u: f"{u}-token" for u in users}
+
+
 def test_user_specific_rules_check_those_users(db, engine_mod, env, monkeypatch):
+    _tokens_for(db, "alice", "bob")
     _setup(db, watched_by="alice, bob")
     seen = []
     monkeypatch.setattr(engine_mod.plex, "is_watched_by",
@@ -149,6 +154,7 @@ def test_user_specific_rules_check_those_users(db, engine_mod, env, monkeypatch)
 
 
 def test_user_specific_rule_still_watched_by_one_user_keeps_going(db, engine_mod, env, monkeypatch):
+    _tokens_for(db, "alice", "bob")
     _setup(db, watched_by="alice, bob")
     monkeypatch.setattr(engine_mod.plex, "is_watched_by", lambda item, users: (True, datetime.now()))
 

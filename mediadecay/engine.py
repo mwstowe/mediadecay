@@ -799,12 +799,41 @@ def evaluate_show_episodes(show, rule: Rule) -> list[tuple]:
     return results
 
 
+def missing_token_warnings() -> list[str]:
+    """One message per Plex user named by an enabled "watched" rule without a token.
+
+    Such a user's viewing can't be checked, so it counts as not watched and the
+    rule won't delete anything on their account.
+    """
+    affected: dict[str, list[int]] = {}
+    with readonly_session() as session:
+        rules = session.execute(
+            select(Rule).options(joinedload(Rule.triggers)).where(Rule.enabled == True)  # noqa: E712
+        ).unique().scalars().all()
+        for rule in rules:
+            if not any(t.enabled and t.type == "watched" for t in rule.triggers):
+                continue
+            for user in (u.strip() for u in (rule.watched_by or "").split(",")):
+                if user and user != "any" and plex.user_token(user) is None:
+                    affected.setdefault(user, []).append(rule.id)
+    return [
+        f"No Plex token for {user}: rules {', '.join(f'#{i}' for i in sorted(ids))} "
+        f"can't see what {user} watched, so they won't delete anything based on it. "
+        f"Add the token on the Config page."
+        for user, ids in sorted(affected.items())
+    ]
+
+
 def run_evaluation(dry_run: bool = True) -> EngineReport:
     """Evaluate all Plex items against rules."""
     from mediadecay.config import get_config
     report = EngineReport()
     cfg = get_config()
     excluded = cfg.get("maintenance", {}).get("excluded_libraries", [])
+    try:
+        report.errors.extend(missing_token_warnings())
+    except Exception as e:
+        log.warning(f"Could not check Plex user tokens: {e}")
 
     try:
         try:
@@ -2529,6 +2558,8 @@ def _unwatched_since_notice(session, pa: PendingAction) -> bool:
         return False
     rule = session.get(Rule, pa.rule_id) if pa.rule_id else None
     users = [u.strip() for u in (rule.watched_by if rule else "any").split(",") if u.strip()]
+    if any(u != "any" and plex.user_token(u) is None for u in users):
+        return False  # can't see that user's viewing, so can't tell
     try:
         item = plex._server().fetchItem(int(pa.plex_rating_key))
         return not _is_watched(item, users or ["any"])

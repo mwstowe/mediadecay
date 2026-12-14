@@ -1205,17 +1205,24 @@ def create_app() -> Flask:
                 return out
 
             if _section_submitted("plex"):
-                tokens = _parse_map("user_tokens")
                 emails = _parse_map("user_emails")
                 plex = cfg.setdefault("plex", {})
-                # Preserve a token whose value field was the mask sentinel.
+                # Token fields are rendered blank (secrets are never sent to the
+                # page), so a blank or masked value means "keep the token stored
+                # under this name". A row removed from the page is not submitted,
+                # so its token is dropped. Previously blank rows were discarded,
+                # which erased every token on each save.
                 old_tokens = plex.get("user_tokens", {}) or {}
-                for n, v in list(tokens.items()):
-                    if v == SECRET_SENTINEL:
-                        if n in old_tokens:
-                            tokens[n] = old_tokens[n]
-                        else:
-                            tokens.pop(n)
+                tokens = {}
+                for n, v in zip(request.form.getlist("user_tokens_name[]"),
+                                request.form.getlist("user_tokens_value[]")):
+                    n, v = n.strip(), v.strip()
+                    if not n:
+                        continue
+                    if v and v != SECRET_SENTINEL:
+                        tokens[n] = v
+                    elif n in old_tokens:
+                        tokens[n] = old_tokens[n]
                 plex["user_tokens"] = tokens
                 plex["user_emails"] = emails
 

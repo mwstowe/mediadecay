@@ -1,11 +1,14 @@
 from datetime import datetime, timezone
 from functools import lru_cache
+import logging
 import threading
 import time
 
 from plexapi.server import PlexServer
 
 from mediadecay.config import get_config
+
+log = logging.getLogger(__name__)
 
 
 def _to_utc(dt: datetime | None) -> datetime | None:
@@ -262,13 +265,49 @@ def _user_server(token):
     return _user_servers[token]
 
 
-def is_watched_by(item, usernames: list[str]) -> tuple[bool, datetime | None]:
-    """Check if item is watched by any of the given users. Returns (watched, last_viewed_at)."""
-    cfg = get_config()["plex"]
-    user_tokens = cfg.get("user_tokens", {})
+@_timed_lru_cache(seconds=3600)
+def owner_username() -> str:
+    """Username of the Plex account that owns the server (asks Plex.tv)."""
+    return _server().myPlexAccount().username
 
+
+def user_token(username: str) -> str | None:
+    """The Plex token to act as `username`, or None if there is none.
+
+    A token in the config wins. The server owner uses the main token. Anyone else
+    without a token gets None: substituting the owner's token would silently judge
+    that user by the owner's watch history. If the owner can't be determined
+    (Plex.tv unreachable), only configured tokens are used.
+    """
+    cfg = get_config()["plex"]
+    configured = (cfg.get("user_tokens") or {}).get(username)
+    if configured:
+        return configured
+    try:
+        if username == owner_username():
+            return cfg["token"]
+    except Exception:
+        pass
+    return None
+
+
+_missing_token_warned: set[str] = set()
+
+
+def is_watched_by(item, usernames: list[str]) -> tuple[bool, datetime | None]:
+    """Whether any of `usernames` has watched `item`, judged by each user's own
+    Plex history. Returns (watched, last_viewed_at).
+
+    A user without a token counts as not having watched it.
+    """
     for username in usernames:
-        token = user_tokens.get(username, cfg["token"])
+        token = user_token(username)
+        if token is None:
+            if username not in _missing_token_warned:
+                _missing_token_warned.add(username)
+                log.warning(f"No Plex token for {username}: their viewing can't be checked, "
+                            f"so it counts as not watched. Add a token on the Config page.")
+            continue
         user_server = _user_server(token)
         try:
             user_item = user_server.fetchItem(item.ratingKey)

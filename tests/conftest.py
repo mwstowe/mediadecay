@@ -104,3 +104,15 @@ def web_client(db, monkeypatch):
 
     client.csrf_token = _token
     yield client
+
+
+@pytest.fixture(autouse=True)
+def _no_real_plex_owner_lookup(monkeypatch):
+    """Finding the server owner asks Plex.tv. Never do that from a test: behave as
+    if Plex.tv is unreachable unless a test sets an owner itself."""
+    from mediadecay.clients import plex as plex_client
+
+    def _unavailable():
+        raise RuntimeError("Plex.tv is not available in tests")
+    monkeypatch.setattr(plex_client, "owner_username", _unavailable)
+    plex_client._missing_token_warned.clear()

@@ -283,3 +283,98 @@ def test_test_connections_keeps_the_form(config_client, monkeypatch):
     assert "Connection Test Results" in body
     # The edit form is still present (regression: it used to vanish).
     assert 'name="cfg__plex__url"' in body
+
+
+# --- user tokens: the page shows token fields blank, and blank means "keep" ---
+# Regression: saving the page erased every user token, because rows whose value
+# field was blank were dropped. Rules that name a user then fell back to the
+# owner's watch history (seen Nov 27: "Sinners" deleted as "watched by epstowe").
+
+def _plex_post(config_client, token_rows):
+    data = {
+        "csrf_token": config_client.csrf_token(),
+        "__section__plex": "1", "__section__sonarr": "1", "__section__web": "1",
+        "cfg__plex__url": "http://127.0.0.1:32400",
+        "cfg__sonarr__url": "http://127.0.0.1:8989",
+        "cfg__web__port": "9393",
+        "user_tokens_name[]": [n for n, _ in token_rows],
+        "user_tokens_value[]": [v for _, v in token_rows],
+    }
+    r = config_client.post("/config", data=data)
+    assert r.status_code == 200
+    return _current(config_client)["plex"]["user_tokens"]
+
+
+def test_blank_token_field_keeps_the_existing_token(config_client):
+    assert _plex_post(config_client, [("alice", "")]) == {"alice": "ALICE_SECRET"}
+
+
+def test_typing_a_token_replaces_it(config_client):
+    assert _plex_post(config_client, [("alice", "NEW_TOKEN")]) == {"alice": "NEW_TOKEN"}
+
+
+def test_new_row_with_blank_token_is_ignored(config_client):
+    assert _plex_post(config_client, [("alice", ""), ("bob", "")]) == {"alice": "ALICE_SECRET"}
+
+
+def test_renaming_a_user_with_a_blank_token_does_not_carry_the_token(config_client):
+    """A blank field only keeps the token stored under that exact name."""
+    assert _plex_post(config_client, [("alicia", "")]) == {}
+
+
+def _form_fields(html):
+    """The fields a browser would submit for the config form, unchanged."""
+    from html.parser import HTMLParser
+
+    class _P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.fields, self._select, self._textarea = [], None, None
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            name = a.get("name")
+            if tag == "input" and name:
+                kind = a.get("type", "text")
+                if kind in ("checkbox", "radio"):
+                    if "checked" in a:
+                        self.fields.append((name, a.get("value", "on")))
+                elif kind not in ("submit", "button", "file"):
+                    self.fields.append((name, a.get("value", "")))
+            elif tag == "select" and name:
+                self._select = name
+            elif tag == "option" and self._select and "selected" in a:
+                self.fields.append((self._select, a.get("value", "")))
+            elif tag == "textarea" and name:
+                self._textarea, self._text = name, ""
+
+        def handle_data(self, data):
+            if self._textarea:
+                self._text += data
+
+        def handle_endtag(self, tag):
+            if tag == "select":
+                self._select = None
+            elif tag == "textarea" and self._textarea:
+                self.fields.append((self._textarea, self._text))
+                self._textarea = None
+
+    p = _P()
+    p.feed(html)
+    return p.fields
+
+
+def test_saving_the_page_unchanged_changes_nothing(config_client):
+    before = _current(config_client)
+    fields = _form_fields(config_client.get("/config").get_data(as_text=True))
+    assert ("user_tokens_name[]", "alice") in fields, "the page lists the existing token row"
+
+    from werkzeug.datastructures import MultiDict
+    data = MultiDict([f for f in fields if f[0] != "csrf_token"])
+    data["csrf_token"] = config_client.csrf_token()
+    assert config_client.post("/config", data=data).status_code == 200
+
+    after = _current(config_client)
+    assert after["plex"]["user_tokens"] == before["plex"]["user_tokens"]
+    assert after["plex"]["token"] == before["plex"]["token"]
+    assert after["plex"]["user_emails"] == before["plex"]["user_emails"]
