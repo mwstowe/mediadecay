@@ -440,6 +440,37 @@ def test_a_changed_file_is_rechecked(db, engine_mod, fake):
     assert audit.run_audit().audited == 1
 
 
+def test_a_file_replaced_at_the_same_path_gets_its_tracks_set_again(db, engine_mod, fake):
+    """Sonarr upgrades saved under the same name can keep Plex's part id."""
+    video = dual()
+    p = fake({"Anime": [video]})
+    _rule(db)
+    audit.run_audit()
+    p.set.clear()
+
+    video.media[0].parts[0].size = 2000
+    audit.run_audit()
+    assert _users_set(p) == {(u, 1) for u in ("owner", "alice", "bob")}
+
+    p.set.clear()
+    audit.run_audit()
+    assert p.set == [], "and then once only"
+
+
+def test_a_dry_run_of_a_replaced_file_keeps_the_record(db, engine_mod, fake):
+    video = dual()
+    fake({"Anime": [video]})
+    _rule(db)
+    audit.run_audit()
+    video.media[0].parts[0].size = 2000
+
+    report = audit.run_audit(dry_run=True)
+
+    assert report.selections and report.selections[0][2] == 3, "would set it for all"
+    with db.readonly_session() as s:
+        assert s.query(AuditSelection).count() == 3, "nothing deleted"
+
+
 # --- findings ---
 
 def test_wrong_audio_is_reported_and_nothing_selected(db, engine_mod, fake):

@@ -695,6 +695,15 @@ def _detect_untagged(video, part, row, report):
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
                 original=None):
     part_id = str(part.id)
+    replaced = row is not None and (row.size != part.size or row.file_path != part.file)
+    if replaced:
+        # A new file under the same Plex part (an upgrade saved at the same path):
+        # what was set on the old file doesn't count, so every user gets it once.
+        for key in [k for k in selections if k[0] == part_id]:
+            del selections[key]
+        if not dry_run:
+            with session_scope() as s:
+                s.query(AuditSelection).filter(AuditSelection.part_id == part_id).delete()
     detected, audio_detected = _detect_untagged(video, part, row, report)
     heard = sorted({c for c in detected.values() if c})
     if heard:
@@ -702,10 +711,10 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
     looks_full, subtitle_lines = _looks_full(video, part, rule, row, report)
     plan = plan_part(part, rule, looks_full, original)
 
-    first_under_rule = row is None or row.rule_id != rule.id
+    first_under_rule = row is None or row.rule_id != rule.id or replaced
     status, note = plan.status, plan.note
     next_search_at = row.next_search_at if row and not first_under_rule else None
-    searches = row.searches if row else 0
+    searches = row.searches if row and not replaced else 0
 
     if plan.status == "subtitles_missing" and rule.fetch_subtitles:
         search_due = next_search_at is None or next_search_at <= now
