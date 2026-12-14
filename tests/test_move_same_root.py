@@ -59,7 +59,10 @@ def apps(engine_mod, monkeypatch):
     monkeypatch.setattr(engine_mod.sonarr, "rename_series", lambda sid: None)
     monkeypatch.setattr(engine_mod.sonarr, "unmonitor_series", lambda sid: None)
     monkeypatch.setattr(engine_mod.sonarr, "add_series",
-                        lambda tvdb, title, root: calls["add"].append(root) or 55)
+                        lambda tvdb, title, root, path=None: calls["add"].append(root) or 55)
+    monkeypatch.setattr(engine_mod.sonarr, "set_series_path", lambda sid, path: None)
+    monkeypatch.setattr(engine_mod.sonarr, "get_series",
+                        lambda sid: {"statistics": {"episodeFileCount": 1}})
     monkeypatch.setattr(engine_mod.sonarr, "move_series",
                         lambda sid, dest: calls["sonarr_move"].append(dest))
     monkeypatch.setattr(engine_mod.sonarr, "delete_series",
@@ -144,7 +147,7 @@ def test_a_genuinely_different_destination_still_moves_files(engine_mod, apps, t
 def test_failed_add_in_the_same_root_has_nothing_to_roll_back(engine_mod, apps, tree, dest, monkeypatch, caplog):
     monkeypatch.setattr(engine_mod.medusa, "get_all_shows", lambda: [_medusa_show(tree)])
 
-    def _rejected(tvdb, title, root):
+    def _rejected(tvdb, title, root, path=None):
         raise requests.HTTPError("400 Bad Request")
     monkeypatch.setattr(engine_mod.sonarr, "add_series", _rejected)
 

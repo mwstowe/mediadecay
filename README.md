@@ -102,6 +102,9 @@ Safety features:
 - Pre-flight checks (disk space, permissions, destination manager reachability)
 - Source show is unmonitored before file moves to prevent redownloads
 - Rollback if the destination manager rejects the show
+- Medusa → Sonarr: Sonarr is given the exact folder the files are in, and the show only
+  leaves Medusa once Sonarr lists the files. If Sonarr finds none, the move is undone and
+  Medusa keeps the show. Sonarr then renames the files to its own naming scheme
 - Same-filesystem moves are instant (rename, not copy)
 - Crash recovery: incomplete moves from a previous run (e.g., interrupted by a crash) are detected and reconciled at the start of the next maintenance run
 

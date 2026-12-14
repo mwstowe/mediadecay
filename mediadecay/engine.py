@@ -1737,8 +1737,32 @@ def _move_sonarr_to_medusa(result: EvalResult, dest: str):
                 pass
 
 
+_VIDEO_EXTS = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv", ".mov", ".mpg", ".mpeg")
+
+
+def _count_video_files(path: str) -> int:
+    """Number of video files under `path` (0 if it does not exist)."""
+    import os
+    total = 0
+    for _root, _dirs, files in os.walk(_norm_path(path)):
+        total += sum(1 for f in files if f.lower().endswith(_VIDEO_EXTS))
+    return total
+
+
+def _sonarr_file_count(series_id) -> int:
+    """How many episode files Sonarr currently lists for a series."""
+    stats = sonarr.get_series(int(series_id)).get("statistics") or {}
+    return int(stats.get("episodeFileCount") or 0)
+
+
 def _move_medusa_to_sonarr(result: EvalResult, dest: str):
-    """Move from Medusa to Sonarr. Safe order: verify, move files, add to Sonarr, remove from Medusa."""
+    """Move from Medusa to Sonarr.
+
+    Order: check Sonarr is up, move the files (if the folder changes), add to
+    Sonarr at that exact folder, rescan and confirm Sonarr lists the files, and
+    only then remove the show from Medusa, rename, and carry over ignored episodes.
+    If Sonarr lists none of the files, the move is undone and Medusa keeps it.
+    """
     import shutil, requests
     from mediadecay.config import get_config
 
@@ -1774,7 +1798,10 @@ def _move_medusa_to_sonarr(result: EvalResult, dest: str):
     if _norm_path(old_path) != _norm_path(new_path):
         shutil.move(old_path, new_path)
 
-    # Step 2: Add to Sonarr (or update path if already there)
+    # Step 2: Add to Sonarr at the exact folder the files are in (or point an
+    # existing series there). Given only the root, Sonarr names the folder itself
+    # from the title, which need not match the folder Medusa used.
+    added_series = False
     try:
         existing = sonarr.get_series_by_path(new_path) or sonarr.get_series_by_path(old_path)
         if not existing:
@@ -1785,23 +1812,48 @@ def _move_medusa_to_sonarr(result: EvalResult, dest: str):
                     break
         if existing:
             new_series_id = existing["id"]
-            sonarr.move_series(new_series_id, dest)
+            # The files are already in place; Sonarr only needs to know where.
+            sonarr.set_series_path(new_series_id, new_path)
         else:
-            new_series_id = sonarr.add_series(tvdb_id, show_info.get("title", ""), dest)
+            new_series_id = sonarr.add_series(tvdb_id, show_info.get("title", ""), dest,
+                                              path=new_path)
+            added_series = True
     except Exception as e:
         # Rollback: move files back
         _safe_rollback_move(new_path, old_path, result.title)
         raise
 
-    # Step 3: Remove from Medusa (safe — Sonarr now has it)
-    medusa.delete_show(show_slug, remove_files=False)
-
-    # Step 4: Rescan, rename to Sonarr conventions, and transfer status
+    # Step 3: Rescan and import, and confirm Sonarr really has the files before
+    # Medusa lets go of the show.
     cmd_id = sonarr.rescan_series(new_series_id)
     if cmd_id:
         sonarr.command_complete(cmd_id)
     # Manual import any files that Sonarr didn't auto-match using Medusa's mapping
     _fix_unmatched_episodes(new_series_id, file_map)
+
+    expected = _count_video_files(new_path)
+    if expected:
+        found = _wait_for(lambda: _sonarr_file_count(new_series_id), timeout=30, interval=3,
+                          desc="Sonarr to list the moved files") or 0
+        if not found:
+            if added_series:
+                try:
+                    sonarr.delete_series(int(new_series_id), delete_files=False)
+                except Exception as e:
+                    log.error(f"Could not remove the Sonarr series just added for "
+                              f"{result.title}: {e}")
+            _safe_rollback_move(new_path, old_path, result.title)
+            raise RuntimeError(
+                f"Sonarr found 0 of {expected} video files in {new_path}; "
+                f"{result.title} stays with Medusa")
+        if found < expected:
+            log.warning(f"Sonarr found {found} of {expected} video files for "
+                        f"{result.title}; check the unmatched ones in Sonarr")
+
+    # Step 4: Remove from Medusa (safe — Sonarr now has the files)
+    medusa.delete_show(show_slug, remove_files=False)
+
+    # Step 5: Rename to Sonarr conventions and transfer status
     cmd_id = sonarr.rename_series(new_series_id)
     if cmd_id:
         sonarr.command_complete(cmd_id)

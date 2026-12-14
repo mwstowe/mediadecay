@@ -139,8 +139,39 @@ def move_series(series_id: int, new_root_folder: str):
     _ok(r)
 
 
-def add_series(tvdb_id: int, title: str, root_folder: str):
-    """Add a series to Sonarr."""
+def get_series(series_id: int) -> dict:
+    """One series, fresh from Sonarr (including its file statistics)."""
+    url, headers = _base()
+    r = requests.get(f"{url}/api/v3/series/{series_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+    return r.json()
+
+
+def set_series_path(series_id: int, path: str):
+    """Point a series at `path` without moving any files.
+
+    For when the files are already there: Sonarr just needs to know where.
+    """
+    url, headers = _base()
+    r = requests.get(f"{url}/api/v3/series/{series_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+    series = r.json()
+    series["path"] = path.rstrip("/")
+    series["rootFolderPath"] = series["path"].rsplit("/", 1)[0]
+    r = requests.put(f"{url}/api/v3/series/{series_id}?moveFiles=false", headers=headers,
+                     json=series, timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+    with _cache_lock:
+        _cache["series"] = None
+
+
+def add_series(tvdb_id: int, title: str, root_folder: str, path: str | None = None):
+    """Add a series to Sonarr.
+
+    With `path`, the series uses exactly that folder. Without it, Sonarr names the
+    folder itself from the title, which does not match a folder that already
+    holds the show under a different name.
+    """
     url, headers = _base()
     # Lookup the series first
     r = requests.get(f"{url}/api/v3/series/lookup?term=tvdb:{tvdb_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
@@ -150,6 +181,8 @@ def add_series(tvdb_id: int, title: str, root_folder: str):
         raise ValueError(f"Series tvdb:{tvdb_id} not found in Sonarr lookup")
     series = results[0]
     series["rootFolderPath"] = root_folder
+    if path:
+        series["path"] = path.rstrip("/")
     series["monitored"] = True
     series["addOptions"] = {"searchForMissingEpisodes": False}
     # Use first available quality profile if not set
