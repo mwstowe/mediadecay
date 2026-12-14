@@ -77,7 +77,9 @@ class Plex:
         self.users = list(users)
         self.set = []            # (user, part id, "audio"/"subtitle", stream id)
         self.selected = {}       # (user, part id) -> subtitle stream id the user has on
-        self.lines = {}          # file path -> {stream index: lines}, as ffprobe reports
+        self.lines = {}          # file path -> {stream index: lines}, from the tags
+        self.read_lines = {}     # file path -> {stream index: lines}, by reading the file
+        self.reads = []          # files whose subtitle tracks were read
         self.fail_for = set()
         self.calls = 0
 
@@ -153,6 +155,11 @@ def fake(engine_mod, monkeypatch):
         monkeypatch.setattr(audit.plex, "account_user_tokens",
                             lambda: ({u: f"{u}-token" for u in p.users}, []))
         monkeypatch.setattr(audit, "line_counts", lambda path: p.lines.get(path, {}))
+
+        def count_lines(path):
+            p.reads.append(path)
+            return p.read_lines.get(path, {})
+        monkeypatch.setattr(audit, "count_lines", count_lines)
         return p
     return install
 
@@ -546,6 +553,75 @@ def test_a_stop_gap_file_is_rechecked_each_night(db, engine_mod, fake):
 
     assert audit.run_audit().audited == 1
     assert p.set == [], "nothing set again while it is still the best there is"
+
+
+def test_without_tags_the_tracks_are_read_once(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.read_lines["/media/1.mkv"] = {3: 339, 4: 354}
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.statuses["ok"] == 1 and p.reads == ["/media/1.mkv"]
+    audit.run_audit(full=True)
+    assert p.reads == ["/media/1.mkv"], "kept with the result, not read again"
+
+
+def test_a_real_forced_track_found_by_reading_is_not_read_every_night(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.read_lines["/media/1.mkv"] = {3: 339, 4: 60}
+    _rule(db)
+
+    audit.run_audit()
+    assert audit.run_audit().audited == 1, "a stop-gap file is re-checked nightly"
+    assert p.reads == ["/media/1.mkv"], "but its tracks are read once"
+
+
+def test_a_replaced_file_is_read_again(db, engine_mod, fake):
+    v = _forced_only()
+    p = fake({"Anime": [v]})
+    p.read_lines["/media/1.mkv"] = {3: 339, 4: 60}
+    _rule(db)
+    audit.run_audit()
+
+    v.media[0].parts[0].size = 5000
+    audit.run_audit()
+
+    assert len(p.reads) == 2
+
+
+def test_reading_is_limited_per_run_and_the_rest_wait(db, engine_mod, fake, monkeypatch):
+    monkeypatch.setattr(audit, "COUNT_READS_PER_RUN", 1)
+    vids = [_forced_only(pid=i, key=100 + i) for i in (1, 2)]
+    p = fake({"Anime": vids})
+    for i in (1, 2):
+        p.read_lines[f"/media/{i}.mkv"] = {3: 339, 4: 60}
+    _rule(db)
+
+    assert audit.run_audit().line_reads == 1
+    audit.run_audit()
+
+    assert sorted(p.reads) == ["/media/1.mkv", "/media/2.mkv"]
+
+
+def test_spy_x_family_pattern_counts_as_full_when_reading_fails(db, engine_mod, fake):
+    """Only English track, flagged forced, titled just "English"; other languages full."""
+    eng = S(21, "eng", title="English", codec="ass", forced=True)
+    eng.index = 2
+    others = [S(22 + i, lang, codec="ass") for i, lang in enumerate(("ara", "spa", "fra"))]
+    for i, s in enumerate(others):
+        s.index = 3 + i
+    v = Video(100, "SPY", [Part(1, [A(11, "jpn")], [eng, *others])])
+    p = fake({"Anime": [v]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert p.reads == ["/media/1.mkv"], "reading was tried first"
+    assert report.statuses["ok"] == 1
+    assert {sid for _, _, kind, sid in p.set if kind == "subtitle"} == {21}
 
 
 def test_without_line_counts_the_label_decides(db, engine_mod, fake):

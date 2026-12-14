@@ -40,6 +40,9 @@ MAX_KINDS = len(KINDS)
 # Measured: forced (signs/songs) 2-3 a minute, full 13-25.
 FULL_LINES_PER_MINUTE = 6
 FULL_SHARE = 0.5
+# Files whose subtitle lines are counted by reading them (no tags), per run.
+COUNT_READS_PER_RUN = 200
+COUNT_TIMEOUT = 600  # seconds per file
 
 # --- languages ---------------------------------------------------------------
 
@@ -320,6 +323,7 @@ class AuditReport:
     selections: list = field(default_factory=list)       # (title, what, user count)
     subtitles_added: list = field(default_factory=list)  # titles
     searches: int = 0
+    line_reads: int = 0
     open_problems: int = 0
     users_without_token: list = field(default_factory=list)
     errors: list = field(default_factory=list)
@@ -517,27 +521,99 @@ def _apply_selection(rating_key, part_id, plan, settings, users, selections, dry
     return done
 
 
-def _looks_full(video, part, rule) -> frozenset:
-    """Tracks labelled forced in the wanted language that are really full. Reads the
-    file only when there is such a track and subtitles may be needed."""
-    if rule.subtitles == "off":
+def count_lines(path) -> dict[int, int]:
+    """Lines per subtitle track, by container stream index, counted by reading the
+    subtitle tracks. Reads the whole file, so only used when the tags are missing."""
+    if not path:
+        return {}
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-count_packets",
+             "-show_entries", "stream=index,nb_read_packets", "-of", "json", path],
+            capture_output=True, text=True, timeout=COUNT_TIMEOUT, check=False).stdout
+        streams = json.loads(out or "{}").get("streams", [])
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        log.info(f"Audit: could not count subtitle lines in {path}: {e}")
+        return {}
+    counts = {}
+    for st in streams:
+        try:
+            counts[int(st["index"])] = int(st["nb_read_packets"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return counts
+
+
+_FORCED_WORDS = ("forced", "signs", "songs")
+
+
+def full_by_pattern(streams, language) -> frozenset:
+    """Without line counts: a track flagged forced (by the flag alone, its title says
+    nothing about forced, signs or songs) that is the only track in its language, in a
+    file where at least two other languages have regular tracks, counts as full.
+    Streaming releases (SPY x FAMILY) flag their one English track like this."""
+    want = norm_lang(language)
+    mine = [s for s in streams if norm_lang(s.languageCode) == want]
+    if len(mine) != 1:
         return frozenset()
+    s = mine[0]
+    title = f"{getattr(s, 'title', '') or ''} {getattr(s, 'displayTitle', '') or ''}".lower()
+    if not getattr(s, "forced", False) or any(w in title for w in _FORCED_WORDS):
+        return frozenset()
+    others = {norm_lang(o.languageCode) for o in streams
+              if o is not s and _labelled_kind(o) != "forced"}
+    return frozenset({s.id}) if len(others) >= 2 else frozenset()
+
+
+def _looks_full(video, part, rule, row, report):
+    """(ids of tracks labelled forced in the wanted language that are really full,
+    the line counts to keep for this file, or None).
+
+    Line counts come from the file's tags, else from reading the subtitle tracks (at
+    most COUNT_READS_PER_RUN files a run), and are kept with the file's audit result
+    so a file is read once. Without counts, full_by_pattern decides."""
+    if rule.subtitles == "off":
+        return frozenset(), None
     streams = part.subtitleStreams()
     want = norm_lang(rule.subtitle_language)
-    if not any(norm_lang(s.languageCode) == want and _labelled_kind(s) == "forced"
-               for s in streams):
-        return frozenset()
-    found = mislabelled_forced(streams, line_counts(part.file), getattr(video, "duration", None))
+    candidates = [s for s in streams
+                  if norm_lang(s.languageCode) == want and _labelled_kind(s) == "forced"]
+    if not candidates:
+        return frozenset(), None
+
+    counts, keep = None, None
+    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    if same_file and getattr(row, "subtitle_lines", None):
+        try:
+            counts = {int(k): v for k, v in json.loads(row.subtitle_lines).items()}
+            keep = row.subtitle_lines
+        except (ValueError, AttributeError):
+            counts = None
+    if counts is None:
+        counts = line_counts(part.file)
+        indexed = [c for c in candidates if getattr(c, "index", None) is not None]
+        if any(c.index not in counts for c in indexed):
+            if report.line_reads < COUNT_READS_PER_RUN:
+                report.line_reads += 1
+                counts = {**count_lines(part.file), **counts}
+                keep = json.dumps({str(k): v for k, v in sorted(counts.items())})
+            # else: not kept, so a later run reads it
+        else:
+            keep = json.dumps({str(k): v for k, v in sorted(counts.items())})
+
+    found = set(mislabelled_forced(streams, counts, getattr(video, "duration", None)))
+    if all(counts.get(getattr(c, "index", None)) is None for c in candidates):
+        found |= full_by_pattern(streams, want)
     if found:
         log.info(f"Audit: {part.file}: subtitle tracks {sorted(found)} are labelled forced "
-                 "but have full-subtitle line counts")
-    return found
+                 "but are full subtitles")
+    return frozenset(found), keep
 
 
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
                 original=None):
     part_id = str(part.id)
-    looks_full = _looks_full(video, part, rule)
+    looks_full, subtitle_lines = _looks_full(video, part, rule, row, report)
     plan = plan_part(part, rule, looks_full, original)
 
     first_under_rule = row is None or row.rule_id != rule.id
@@ -624,6 +700,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.next_search_at = next_search_at
         rec.searches = searches
         rec.original_language = original if uses_original(rule) else None
+        rec.subtitle_lines = subtitle_lines
 
 
 def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:

@@ -193,6 +193,9 @@ class AuditFile(Base):
     searches: Mapped[int] = mapped_column(Integer, default=0)
     # The title's original language this was audited with (rules that ask for it).
     original_language: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Lines per subtitle track ({"stream index": lines}), kept so a file whose tracks
+    # had to be read to count them is read once.
+    subtitle_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class AuditSelection(Base):

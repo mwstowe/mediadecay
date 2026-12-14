@@ -56,8 +56,17 @@ mkvmerge writes, read with ffprobe), a track labelled forced counts as full if i
 at least 6 lines a minute and at least half as many lines as the largest other
 subtitle track. Measured on The Ancient Magus' Bride: real signs/songs tracks have 51
 and 70 lines, full tracks 317 to 605, and the mislabelled "English[Forced]" tracks of
-S02E03 and S02E04 have 354 and 332. Without line counts (no tags, file not readable
-from this host, sidecar subtitles), the label decides.
+S02E03 and S02E04 have 354 and 332.
+
+Without tags (SPY x FAMILY's files have none), the subtitle tracks are read to count
+the lines (ffprobe `-count_packets`; about 3 seconds for a 126 MB episode), at most
+200 files a night. The counts are kept with the file's audit result, so a file is read
+once, and again only when it is replaced. When counting isn't possible (file not
+readable from this host, the nightly limit reached, sidecar subtitles), a pattern
+decides: a track flagged forced whose title says nothing about forced, signs or songs,
+that is the only track in its language, in a file where at least two other languages
+have regular tracks, counts as full. That is how streaming releases flag their one
+English track.
 
 **Stop-gap:** when no listed kind is there but another kind in the right language is
 (usually forced), that track is selected, since it beats none. The file still counts
@@ -160,6 +169,8 @@ audio and subtitles really contain (phase 3), and checking files are complete (p
 4. Wrong-audio findings appear in the nightly email as well as on the Audit page.
 5. No per-rule re-run setting; a full audit is a Maintenance-page option.
 6. The subtitle kinds that count, and their order, are set per rule (`subtitle_types`).
+10. Files without line-count tags have their subtitle tracks read once to count them,
+    with a pattern as the fallback (1.4.1).
 9. Forced labels are checked against line counts, and an unlisted kind is selected as
    a stop-gap until the wanted kind is there (1.3.2).
 8. `when_audio_differs` (1.3.1) replaced 1.3.0's `when_audio_not_preferred`: whether

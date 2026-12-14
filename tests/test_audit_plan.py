@@ -206,6 +206,40 @@ def test_a_track_labelled_full_beats_one_relabelled():
     assert p.subtitle.id == 2
 
 
+def test_pattern_streaming_release_english_flagged_forced():
+    subs = [Si(1, "eng", 2, title="English", forced=True), Si(2, "ara", 3), Si(3, "spa", 4)]
+
+    assert audit.full_by_pattern(subs, "eng") == {1}
+
+
+@pytest.mark.parametrize("subs", [
+    [Si(1, "eng", 2, title="English[Forced]", forced=True), Si(2, "ara", 3), Si(3, "spa", 4)],
+    [Si(1, "eng", 2, title="Signs & Songs", forced=True), Si(2, "ara", 3), Si(3, "spa", 4)],
+    [Si(1, "eng", 2, title="English", forced=True), Si(2, "ara", 3)],
+    [Si(1, "eng", 2, title="English", forced=True), Si(2, "eng", 3), Si(3, "spa", 4), Si(4, "ara", 5)],
+    [Si(1, "eng", 2, title="English", forced=True), Si(2, "ara", 3, forced=True),
+     Si(3, "spa", 4, forced=True)],
+], ids=["title says forced", "signs and songs", "one other language", "two english tracks",
+        "others forced too"])
+def test_pattern_does_not_apply(subs):
+    assert audit.full_by_pattern(subs, "eng") == frozenset()
+
+
+def test_count_lines_reads_packet_counts(monkeypatch):
+    import json
+    import subprocess
+    out = {"streams": [{"index": 2, "nb_read_packets": "354"}, {"index": 3}]}
+    seen = {}
+
+    def run(cmd, **kw):
+        seen["cmd"] = cmd
+        return SimpleNamespace(stdout=json.dumps(out))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert audit.count_lines("/x.mkv") == {2: 354}
+    assert "-count_packets" in seen["cmd"]
+
+
 def test_line_counts_reads_ffprobe_tags(monkeypatch):
     import json
     import subprocess
