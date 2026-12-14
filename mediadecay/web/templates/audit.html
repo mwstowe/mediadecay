@@ -16,17 +16,11 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   <tr>
     <td>{{ r.scope | capitalize }}: {{ r.media_title or r.plex_library }}</td>
     <td>{{ r.audio_languages }}{% if r.if_no_preferred_audio == "accept" %} <span style="color:#aaa;">(or any)</span>{% endif %}</td>
-    <td>{% if r.subtitles == "off" %}<span style="color:#aaa;">left alone</span>{% else %}{{ r.subtitle_language }} ({{ r.subtitle_types }}){% if r.subtitles == "when_audio_not_preferred" %}, only for other audio{% endif %}{% endif %}</td>
-    <td style="font-size:0.85rem;">{% if r.set_selection %}set tracks{% endif %}{% if r.set_selection and r.fetch_subtitles %} · {% endif %}{% if r.fetch_subtitles %}fetch subtitles{% endif %}{% if r.apply_to_existing %} · incl. existing files{% endif %}</td>
+    <td>{% if r.subtitles == "off" %}<span style="color:#aaa;">left alone</span>{% else %}{{ r.subtitle_language }} ({{ r.subtitle_types }}){% if r.subtitles == "when_audio_differs" %}, off for {{ r.subtitle_language }} audio{% endif %}{% endif %}</td>
+    <td style="font-size:0.85rem;">{% if r.set_selection %}set tracks{% endif %}{% if r.set_selection and r.fetch_subtitles %} · {% endif %}{% if r.fetch_subtitles %}fetch subtitles{% endif %}</td>
     <td>{{ "✓" if r.enabled else "✗" }}</td>
     <td style="white-space:nowrap;">
       <a href="{{ url_for('audit_rule_edit', rule_id=r.id) }}" class="btn btn-primary btn-sm">Edit</a>
-      {% if r.set_selection and not r.apply_to_existing %}
-      <form method="post" action="{{ url_for('audit_rule_apply_existing', rule_id=r.id) }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-sm" onclick="return confirm('Set the tracks once on the files this rule already covered when it was created? Users can still change them afterwards.')">Apply to existing files</button>
-      </form>
-      {% endif %}
       <form method="post" action="{{ url_for('audit_rule_delete', rule_id=r.id) }}" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button class="btn btn-danger btn-sm" onclick="return confirm('Delete this audit rule and its results?')">Del</button>

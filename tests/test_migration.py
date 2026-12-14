@@ -58,6 +58,45 @@ def test_adds_missing_columns_to_legacy_schema(tmp_path, monkeypatch):
     config_mod._config = None
 
 
+def test_upgrades_the_1_3_0_audit_tables(tmp_path, monkeypatch):
+    """1.3.0 tracked "existing" files; 1.3.1 drops that and records track settings."""
+    from mediadecay import config as config_mod
+    from mediadecay import db as db_mod
+
+    db_path = str(tmp_path / "v130.db")
+    cfg = {"database": {"path": db_path},
+           "plex": {"url": "x", "token": "y"},
+           "web": {"secret_key": "s", "admin_password": "p"}}
+    monkeypatch.setattr(config_mod, "get_config", lambda: cfg)
+    monkeypatch.setattr(db_mod, "get_config", lambda: cfg)
+    config_mod._config = cfg
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE audit_rules (id INTEGER PRIMARY KEY, scope VARCHAR, "
+                 "apply_to_existing BOOLEAN NOT NULL, first_audited_at DATETIME)")
+    conn.execute("CREATE TABLE audit_files (id INTEGER PRIMARY KEY, part_id VARCHAR, "
+                 "preexisting BOOLEAN NOT NULL)")
+    conn.execute("CREATE TABLE audit_selections (id INTEGER PRIMARY KEY, part_id VARCHAR, "
+                 "username VARCHAR, audio_set_at DATETIME, subtitle_set_at DATETIME)")
+    conn.commit()
+    conn.close()
+
+    try:
+        db_mod._engine = None
+        db_mod._SessionLocal = None
+        db_mod.init_db()
+        db_mod._migrate()  # and again: idempotent
+
+        assert "apply_to_existing" not in _columns(db_path, "audit_rules")
+        assert "first_audited_at" not in _columns(db_path, "audit_rules")
+        assert "preexisting" not in _columns(db_path, "audit_files")
+        assert "settings" in _columns(db_path, "audit_selections")
+    finally:
+        db_mod._engine = None
+        db_mod._SessionLocal = None
+        config_mod._config = None
+
+
 def test_migrate_runs_twice_without_error(db):
     # Running _migrate directly a second time must be a no-op, not raise.
     db._migrate()

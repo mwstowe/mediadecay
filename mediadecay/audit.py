@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from plexapi.exceptions import NotFound
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from mediadecay.clients import plex
 from mediadecay.db import readonly_session, session_scope
@@ -25,7 +25,8 @@ log = logging.getLogger(__name__)
 SEARCH_INTERVAL = timedelta(days=7)
 SEARCHES_PER_RUN = 50
 KINDS = ("full", "sdh", "forced")
-SUBTITLE_MODES = ("off", "always", "when_audio_not_preferred")
+# when_audio_differs: on when the audio is not in the subtitle language, otherwise off
+SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged")
@@ -110,6 +111,7 @@ class Plan:
     status: str                      # ok / subtitles_missing / wrong_audio / untagged
     audio: object | None = None      # audio track to select
     subtitle: object | None = None   # subtitle track to select (None: leave subtitles alone)
+    subtitles_off: bool = False      # turn subtitles off (the audio is in the subtitle language)
     audio_preferred: bool = False
     subtitles_needed: bool = False
     note: str = ""
@@ -148,8 +150,10 @@ def plan_part(part, rule) -> Plan:
             return Plan("wrong_audio", note=f"audio is {', '.join(present)}, wanted {', '.join(wanted)}")
         chosen = next((a for a in audio if a.selected), audio[0])
 
-    needed = rule.subtitles == "always" or (
-        rule.subtitles == "when_audio_not_preferred" and not preferred)
+    if rule.subtitles == "when_audio_differs" and \
+            norm_lang(chosen.languageCode) == norm_lang(rule.subtitle_language):
+        return Plan("ok", audio=chosen, subtitles_off=True, audio_preferred=preferred)
+    needed = rule.subtitles in ("always", "when_audio_differs")
     if not needed:
         return Plan("ok", audio=chosen, audio_preferred=preferred)
 
@@ -174,10 +178,36 @@ def validate_settings(s: dict) -> list[str]:
     if not kinds or any(k not in KINDS for k in kinds) or len(set(kinds)) != len(kinds):
         errors.append("Subtitle kinds: some of full, sdh, forced, best first, each once")
     if s.get("subtitles") not in SUBTITLE_MODES:
-        errors.append("Subtitles: off, always, or when_audio_not_preferred")
+        errors.append("Subtitles: off, always, or when_audio_differs")
     if s.get("if_no_preferred_audio") not in NO_PREFERRED_AUDIO:
         errors.append("If no preferred audio: report or accept")
     return errors
+
+
+def track_settings(rule) -> str:
+    """The rule settings that decide which tracks are picked, normalized.
+
+    The audit sets a file's tracks once per user and per value of this: editing
+    these settings sets every file once more, other edits don't. Equivalent
+    spellings (case, spaces, fre/fra) give the same value, and the subtitle
+    language and kinds are left out while subtitles are off.
+    """
+    subtitles = (rule.subtitles or "off").strip()
+    parts = {
+        "audio": ",".join(_langs(rule.audio_languages)),
+        "no_preferred": (rule.if_no_preferred_audio or "").strip(),
+        "subtitles": subtitles,
+    }
+    if subtitles != "off":
+        parts["subtitle_language"] = norm_lang(rule.subtitle_language)
+        parts["subtitle_types"] = ",".join(
+            k.strip().lower() for k in (rule.subtitle_types or "").split(",") if k.strip())
+    return json.dumps(parts, sort_keys=True)
+
+
+def _set_for(sel, settings):
+    """The selection a user already has with these track settings, or None."""
+    return sel if sel is not None and getattr(sel, "settings", None) == settings else None
 
 
 # --- the nightly run ---------------------------------------------------------
@@ -268,22 +298,15 @@ def _due(part, rule, row, selections, users, full, now) -> bool:
     if (row.status == "subtitles_missing" and rule.fetch_subtitles
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
-    if rule.set_selection and (not row.preexisting or rule.apply_to_existing):
+    if rule.set_selection:
+        settings = track_settings(rule)
         for user in users:
-            sel = selections.get((row.part_id, user))
+            sel = _set_for(selections.get((row.part_id, user)), settings)
             if row.audio_stream_id and not (sel and sel.audio_set_at):
                 return True
             if row.subtitle_stream_id and not (sel and sel.subtitle_set_at):
                 return True
     return False
-
-
-def _added_utc(video) -> datetime | None:
-    added = getattr(video, "addedAt", None)
-    if added is None:
-        return None
-    # plexapi gives naive local times
-    return (added.astimezone(timezone.utc) if added.tzinfo is None else added).replace(tzinfo=None)
 
 
 def _find_part(item, part_id: str):
@@ -313,13 +336,15 @@ def _fetch_subtitles(video, part_id: str, rule) -> bool:
     return False
 
 
-def _apply_selection(rating_key, part_id, plan, users, selections, eligible_users, dry_run, report):
-    """Set the planned tracks once per user. Returns the users it was (or would be) set for."""
+def _apply_selection(rating_key, part_id, plan, settings, users, selections, dry_run):
+    """Set the planned tracks once per user and track settings. Returns the users
+    it was (or would be) set for."""
     done = []
-    for user in eligible_users:
-        sel = selections.get((part_id, user))
+    for user in users:
+        sel = _set_for(selections.get((part_id, user)), settings)
         do_audio = plan.audio is not None and not (sel and sel.audio_set_at)
-        do_sub = plan.subtitle is not None and not (sel and sel.subtitle_set_at)
+        do_sub = (plan.subtitle is not None or plan.subtitles_off) \
+            and not (sel and sel.subtitle_set_at)
         if not (do_audio or do_sub):
             continue
         if dry_run:
@@ -335,7 +360,10 @@ def _apply_selection(rating_key, part_id, plan, users, selections, eligible_user
                 stream = next(a for a in upart.audioStreams() if str(a.id) == str(plan.audio.id))
                 upart.setSelectedAudioStream(stream)
                 audio_at = _utcnow_naive()
-            if do_sub:
+            if do_sub and plan.subtitles_off:
+                upart.resetSelectedSubtitleStream()
+                sub_at = _utcnow_naive()
+            elif do_sub:
                 stream = next(s for s in upart.subtitleStreams() if str(s.id) == str(plan.subtitle.id))
                 upart.setSelectedSubtitleStream(stream)
                 sub_at = _utcnow_naive()
@@ -349,9 +377,14 @@ def _apply_selection(rating_key, part_id, plan, users, selections, eligible_user
                 if row is None:
                     row = AuditSelection(part_id=part_id, username=user)
                     s.add(row)
+                if row.settings != settings:
+                    # set with other track settings (or never): start afresh
+                    row.settings = settings
+                    row.audio_set_at = row.subtitle_set_at = None
                 row.audio_set_at = row.audio_set_at or audio_at
                 row.subtitle_set_at = row.subtitle_set_at or sub_at
             selections[(part_id, user)] = SimpleNamespace(
+                settings=settings,
                 audio_set_at=(sel.audio_set_at if sel else None) or audio_at,
                 subtitle_set_at=(sel.subtitle_set_at if sel else None) or sub_at)
             done.append(user)
@@ -363,13 +396,6 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
     plan = plan_part(part, rule)
 
     first_under_rule = row is None or row.rule_id != rule.id
-    if first_under_rule:
-        added = _added_utc(video)
-        preexisting = bool(rule.first_audited_at is None and added is not None
-                           and added <= rule.created_at)
-    else:
-        preexisting = row.preexisting
-
     status, note = plan.status, plan.note
     next_search_at = row.next_search_at if row and not first_under_rule else None
     searches = row.searches if row else 0
@@ -401,13 +427,15 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                                             details=json.dumps({"language": rule.subtitle_language})))
 
     if status in ("ok", "subtitles_added", "subtitles_missing") and plan.audio is not None \
-            and rule.set_selection and (not preexisting or rule.apply_to_existing):
-        set_for = _apply_selection(video.ratingKey, part_id, plan, users, selections,
-                                   list(users), dry_run, report)
+            and rule.set_selection:
+        set_for = _apply_selection(video.ratingKey, part_id, plan, track_settings(rule),
+                                   users, selections, dry_run)
         if set_for:
             what = f"audio {norm_lang(plan.audio.languageCode)}"
             if plan.subtitle is not None:
                 what += f", {norm_lang(plan.subtitle.languageCode)} subtitles on"
+            elif plan.subtitles_off:
+                what += ", subtitles off"
             report.selections.append((title, what, len(set_for)))
             if not dry_run:
                 with session_scope() as s:
@@ -417,6 +445,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                         details=json.dumps({
                             "audio": norm_lang(plan.audio.languageCode),
                             "subtitles": norm_lang(plan.subtitle.languageCode) if plan.subtitle else None,
+                            "subtitles_off": plan.subtitles_off,
                             "users": len(set_for)})))
 
     report.audited += 1
@@ -437,11 +466,12 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.size = part.size
         rec.rule_id = rule.id
         rec.rule_updated_at = rule.updated_at
-        rec.preexisting = preexisting
         rec.status = status
         rec.note = note or None
         rec.audio_stream_id = str(plan.audio.id) if plan.audio is not None else None
-        rec.subtitle_stream_id = str(plan.subtitle.id) if plan.subtitle is not None else None
+        # "0" is Plex's "no subtitles", so a missed per-user "off" is still spotted
+        rec.subtitle_stream_id = (str(plan.subtitle.id) if plan.subtitle is not None
+                                  else "0" if plan.subtitles_off else None)
         rec.audited_at = now
         rec.next_search_at = next_search_at
         rec.searches = searches
@@ -494,13 +524,6 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
     except Exception as e:
         report.errors.append(f"Audit stopped: {e}")
 
-    if not dry_run:
-        # Recording the first audit is not an edit of the rule: keep updated_at as it
-        # is, or every file would look like its rule changed and be re-checked.
-        with session_scope() as s:
-            s.execute(update(AuditRule)
-                      .where(AuditRule.first_audited_at.is_(None), AuditRule.enabled == True)  # noqa: E712
-                      .values(first_audited_at=now, updated_at=AuditRule.updated_at))
     with readonly_session() as s:
         report.open_problems = s.query(AuditFile).filter(AuditFile.status.in_(ATTENTION)).count()
     return report

@@ -73,7 +73,7 @@ def test_example_b_english_dub_is_wrong_audio():
 
 def test_example_d_norwegian_without_subtitles():
     r = rule(audio_languages="eng", if_no_preferred_audio="accept",
-             subtitles="when_audio_not_preferred")
+             subtitles="when_audio_differs")
     p = audit.plan_part(part([A(1, "nor", selected=True)]), r)
 
     assert p.status == "subtitles_missing"
@@ -83,17 +83,43 @@ def test_example_d_norwegian_without_subtitles():
 
 def test_example_d_once_subtitles_exist():
     r = rule(audio_languages="eng", if_no_preferred_audio="accept",
-             subtitles="when_audio_not_preferred")
+             subtitles="when_audio_differs")
     p = audit.plan_part(part([A(1, "nor")], [S(10, "eng")]), r)
 
     assert p.status == "ok" and p.subtitle.id == 10
 
 
-def test_preferred_audio_needs_no_subtitles_when_only_for_other_languages():
-    r = rule(subtitles="when_audio_not_preferred")
+def test_audio_in_the_subtitle_language_turns_subtitles_off():
+    r = rule(subtitles="when_audio_differs")
     p = audit.plan_part(part([A(1, "eng")], [S(10, "eng")]), r)
 
-    assert p.status == "ok" and p.subtitle is None and p.subtitles_needed is False
+    assert p.status == "ok" and p.subtitle is None and p.subtitles_off is True
+    assert p.subtitles_needed is False
+
+
+def test_preferred_foreign_audio_still_gets_subtitles():
+    """Audio jpn first, eng second, subtitles eng: Japanese with English subtitles, or
+    English with none. Being a preferred language doesn't make subtitles unneeded."""
+    r = rule(audio_languages="jpn,eng", subtitles="when_audio_differs")
+
+    jp = audit.plan_part(part([A(1, "eng"), A(2, "jpn")], [S(10, "eng")]), r)
+    en = audit.plan_part(part([A(1, "eng")], [S(10, "eng")]), r)
+
+    assert jp.audio.id == 2 and jp.subtitle.id == 10 and not jp.subtitles_off
+    assert en.audio.id == 1 and en.subtitle is None and en.subtitles_off
+
+
+def test_subtitles_off_matches_equivalent_codes():
+    r = rule(audio_languages="fra", subtitles="when_audio_differs", subtitle_language="fre")
+    p = audit.plan_part(part([A(1, "fra")], [S(10, "fra")]), r)
+
+    assert p.subtitles_off is True
+
+
+def test_always_keeps_subtitles_on_for_audio_in_the_same_language():
+    p = audit.plan_part(part([A(1, "eng")], [S(10, "eng")]), rule(subtitles="always"))
+
+    assert p.subtitle.id == 10 and not p.subtitles_off
 
 
 # --- subtitle_types order ---

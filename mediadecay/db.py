@@ -129,6 +129,14 @@ def _migrate():
                 # Isolate: a single failing ALTER must not abort the whole run.
                 log.warning(f"Migration: could not add {table}.{col}: {e}")
 
+        def _drop_col(table, col):
+            try:
+                existing = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+                if col in existing:
+                    conn.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+            except sqlite3.OperationalError as e:
+                log.warning(f"Migration: could not drop {table}.{col}: {e}")
+
         # Record a schema_version marker (informational; also lets us detect a
         # database written by a newer version of the app).
         conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -155,6 +163,18 @@ def _migrate():
 
         # Trigger migrations
         _add_col("triggers", "move_to", "VARCHAR", "NULL")
+
+        # Audit (1.3.1): selections are set once per file, user and track settings;
+        # the 1.3.0 "existing file" bookkeeping is gone.
+        _add_col("audit_selections", "settings", "TEXT", "NULL")
+        _drop_col("audit_rules", "apply_to_existing")
+        _drop_col("audit_rules", "first_audited_at")
+        _drop_col("audit_files", "preexisting")
+        try:  # 1.3.0's "only when the audio is not preferred" became when_audio_differs
+            conn.execute("UPDATE audit_rules SET subtitles='when_audio_differs' "
+                         "WHERE subtitles='when_audio_not_preferred'")
+        except sqlite3.OperationalError as e:
+            log.warning(f"Migration: audit_rules.subtitles rename skipped: {e}")
 
         # One-time data migration: Rule.action delete/move -> manage, pushing
         # move_to down to triggers. Gated on the version bump below so it runs

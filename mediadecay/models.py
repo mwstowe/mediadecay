@@ -162,12 +162,10 @@ class AuditRule(Base):
     audio_languages: Mapped[str] = mapped_column(String, default="eng")  # comma list, best first
     if_no_preferred_audio: Mapped[str] = mapped_column(String, default="report")  # report / accept
     subtitle_language: Mapped[str] = mapped_column(String, default="eng")
-    subtitles: Mapped[str] = mapped_column(String, default="off")  # off / always / when_audio_not_preferred
+    subtitles: Mapped[str] = mapped_column(String, default="off")  # off / always / when_audio_differs
     subtitle_types: Mapped[str] = mapped_column(String, default="full,sdh")  # comma list, best first
     set_selection: Mapped[bool] = mapped_column(Boolean, default=True)
     fetch_subtitles: Mapped[bool] = mapped_column(Boolean, default=False)
-    apply_to_existing: Mapped[bool] = mapped_column(Boolean, default=False)
-    first_audited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -184,9 +182,6 @@ class AuditFile(Base):
     size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     rule_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rule_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # Covered by the rule when the rule was created: checked, but its selection is
-    # only set if the rule says "apply to existing files".
-    preexisting: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String)  # ok / subtitles_added / subtitles_missing / wrong_audio / untagged
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The tracks the audit picked, so a missing per-user selection can be spotted
@@ -199,12 +194,14 @@ class AuditFile(Base):
 
 
 class AuditSelection(Base):
-    """When the audit set a file's tracks for one Plex user. Each is set once."""
+    """When the audit set a file's tracks for one Plex user, and with which track
+    settings (audit.track_settings). Set once per file, user and settings."""
     __tablename__ = "audit_selections"
     __table_args__ = (UniqueConstraint("part_id", "username"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     part_id: Mapped[str] = mapped_column(String)
     username: Mapped[str] = mapped_column(String)
+    settings: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     subtitle_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -118,6 +118,11 @@ class Plex:
                     raise ConnectionError(f"{user}'s Plex refused")
                 plex.set.append((user, self.id, "subtitle", stream.id))
 
+            def resetSelectedSubtitleStream(self):
+                if user in plex.fail_for:
+                    raise ConnectionError(f"{user}'s Plex refused")
+                plex.set.append((user, self.id, "subtitle", 0))
+
         def fetch(key):
             v = plex.find(int(key))
             return SimpleNamespace(media=[SimpleNamespace(parts=[_UserPart(p) for p in m.parts])
@@ -167,7 +172,7 @@ def dual(pid=1, key=100, added_days_ago=1, title="Show A"):
 
 def _files(db):
     with db.readonly_session() as s:
-        return {f.part_id: (f.status, f.preexisting) for f in s.query(AuditFile).all()}
+        return {f.part_id: f.status for f in s.query(AuditFile).all()}
 
 
 # --- dormant ---
@@ -246,7 +251,20 @@ def test_a_user_whose_plex_fails_is_retried_next_run(db, engine_mod, fake):
     assert {u for u, *_ in p.set} == {"bob"}, "only the user that was missed"
 
 
-def test_a_user_who_joins_later_gets_new_files_but_not_existing_ones(db, engine_mod, fake):
+def _edit(db, rid, **kw):
+    """Edit a rule the way the web form does: its updated_at moves on."""
+    with db.session_scope() as s:
+        r = s.get(AuditRule, rid)
+        for k, v in kw.items():
+            setattr(r, k, v)
+        r.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=1)
+
+
+def _users_set(p):
+    return {(u, pid) for u, pid, *_ in p.set}
+
+
+def test_a_user_who_joins_later_gets_every_file_once(db, engine_mod, fake):
     p = fake({"Anime": [dual(pid=1, key=100, added_days_ago=30, title="Old"),
                         dual(pid=2, key=200, added_days_ago=1, title="New")]})
     _rule(db, created_days_ago=10)
@@ -255,40 +273,31 @@ def test_a_user_who_joins_later_gets_new_files_but_not_existing_ones(db, engine_
     p.set.clear()
 
     audit.run_audit()
+    assert _users_set(p) == {("carol", 1), ("carol", 2)}
 
-    assert {(u, pid) for u, pid, *_ in p.set} == {("carol", 2)}
+    p.set.clear()
+    audit.run_audit()
+    assert p.set == [], "once"
 
 
-# --- existing vs new files ---
+# --- a new rule covers every file, old or new ---
 
-def test_existing_files_are_checked_but_not_changed(db, engine_mod, fake):
-    p = fake({"Anime": [dual(added_days_ago=30)]})
-    _rule(db, created_days_ago=10)
+def test_a_new_rule_sets_files_added_long_before_it(db, engine_mod, fake):
+    p = fake({"Anime": [dual(added_days_ago=300)]})
+    _rule(db, created_days_ago=0)
 
     report = audit.run_audit()
 
-    assert p.set == []
-    assert _files(db) == {"1": ("ok", True)}
+    assert _users_set(p) == {(u, 1) for u in ("owner", "alice", "bob")}
+    assert _files(db) == {"1": "ok"}
     assert report.audited == 1
 
 
-def test_apply_to_existing_sets_them_once(db, engine_mod, fake):
-    p = fake({"Anime": [dual(added_days_ago=30)]})
-    rid = _rule(db, created_days_ago=10)
-    audit.run_audit()
-    with db.session_scope() as s:
-        s.get(AuditRule, rid).apply_to_existing = True
-
-    audit.run_audit()
-
-    assert {u for u, *_ in p.set} == {"owner", "alice", "bob"}
-
-
-def test_a_file_added_after_the_first_audit_is_new(db, engine_mod, fake):
-    old = dual(pid=1, key=100, added_days_ago=30)
-    p = fake({"Anime": [old]})
+def test_a_file_added_later_is_set_too(db, engine_mod, fake):
+    p = fake({"Anime": [dual(pid=1, key=100, added_days_ago=30)]})
     _rule(db, created_days_ago=10)
     audit.run_audit()
+    p.set.clear()
 
     p.libraries["Anime"].append(dual(pid=2, key=200, added_days_ago=0, title="Arrived"))
     audit.run_audit()
@@ -296,11 +305,12 @@ def test_a_file_added_after_the_first_audit_is_new(db, engine_mod, fake):
     assert {pid for _, pid, *_ in p.set} == {2}
 
 
-def test_a_replaced_file_is_new_even_on_an_old_item(db, engine_mod, fake):
+def test_a_replaced_file_is_set_even_on_an_old_item(db, engine_mod, fake):
     video = dual(pid=1, added_days_ago=30)
     p = fake({"Anime": [video]})
     _rule(db, created_days_ago=10)
     audit.run_audit()
+    p.set.clear()
 
     video.media = [SimpleNamespace(parts=[Part(9, [A(11, "eng"), A(12, "jpn")], [S(21, "eng")])])]
     audit.run_audit()
@@ -308,18 +318,102 @@ def test_a_replaced_file_is_new_even_on_an_old_item(db, engine_mod, fake):
     assert {pid for _, pid, *_ in p.set} == {9}
 
 
-# --- what gets re-checked ---
+# --- editing a rule ---
 
-def test_editing_the_rule_rechecks_its_files(db, engine_mod, fake):
-    fake({"Anime": [dual()]})
+def test_changing_the_track_settings_sets_every_file_once_more(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
     rid = _rule(db)
     audit.run_audit()
-    with db.session_scope() as s:
-        r = s.get(AuditRule, rid)
-        r.audio_languages = "eng"
-        r.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=1)
+    p.set.clear()
 
-    assert audit.run_audit().audited == 1
+    _edit(db, rid, audio_languages="eng")
+    audit.run_audit()
+    assert sorted(p.set) == sorted([(u, 1, kind, sid) for u in ("owner", "alice", "bob")
+                                    for kind, sid in (("audio", 11), ("subtitle", 21))])
+
+    p.set.clear()
+    audit.run_audit()
+    assert p.set == [], "once per settings"
+
+
+def test_changing_the_subtitle_settings_sets_once_more(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
+    rid = _rule(db)
+    audit.run_audit()
+    p.set.clear()
+
+    _edit(db, rid, subtitle_types="forced,full")
+    audit.run_audit()
+
+    assert _users_set(p) == {(u, 1) for u in ("owner", "alice", "bob")}
+
+
+def test_other_edits_recheck_but_set_nothing(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
+    rid = _rule(db)
+    audit.run_audit()
+    p.set.clear()
+
+    _edit(db, rid, fetch_subtitles=True)
+    assert audit.run_audit().audited == 1, "an edited rule re-checks its files"
+    _edit(db, rid, enabled=False)
+    _edit(db, rid, enabled=True)
+    audit.run_audit()
+    _edit(db, rid, set_selection=False)
+    audit.run_audit()
+    _edit(db, rid, set_selection=True)
+    audit.run_audit()
+
+    assert p.set == []
+
+
+def test_an_equivalent_spelling_sets_nothing(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
+    rid = _rule(db, audio_languages="jpn", subtitle_types="full,sdh")
+    audit.run_audit()
+    p.set.clear()
+
+    _edit(db, rid, audio_languages=" JPN ", subtitle_types="full, sdh")
+    audit.run_audit()
+
+    assert p.set == []
+
+
+def test_a_recreated_rule_with_the_same_settings_sets_nothing(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
+    rid = _rule(db)
+    audit.run_audit()
+    p.set.clear()
+    with db.session_scope() as s:  # as the web delete does: selections stay
+        s.query(AuditFile).filter(AuditFile.rule_id == rid).delete()
+        s.delete(s.get(AuditRule, rid))
+
+    _rule(db, created_days_ago=0)
+    audit.run_audit()
+    assert p.set == []
+
+    with db.session_scope() as s:
+        s.query(AuditFile).delete()
+        s.query(AuditRule).delete()
+    _rule(db, created_days_ago=0, audio_languages="eng")
+    audit.run_audit()
+    assert _users_set(p) == {(u, 1) for u in ("owner", "alice", "bob")}
+
+
+def test_track_settings_normalizes():
+    def rule(**kw):
+        base = dict(audio_languages="jpn,eng", if_no_preferred_audio="report", subtitles="always",
+                    subtitle_language="eng", subtitle_types="full,sdh")
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    ts = audit.track_settings
+    assert ts(rule()) == ts(rule(audio_languages=" JPN , eng", subtitle_types="Full, SDH"))
+    assert ts(rule(subtitle_language="fre")) == ts(rule(subtitle_language="fra"))
+    assert ts(rule()) != ts(rule(audio_languages="eng,jpn")), "order is preference"
+    assert ts(rule()) != ts(rule(if_no_preferred_audio="accept"))
+    assert ts(rule(subtitles="off")) == ts(rule(subtitles="off", subtitle_language="fra",
+                                                subtitle_types="forced"))
 
 
 def test_a_changed_file_is_rechecked(db, engine_mod, fake):
@@ -360,6 +454,27 @@ def test_show_rule_beats_the_library_rule(db, engine_mod, fake):
     assert {kind for _, _, kind, _ in p.set} == {"audio"}
 
 
+def test_english_audio_turns_subtitles_off_once_for_every_user(db, engine_mod, fake):
+    eng_only = Video(100, "Dub", [Part(1, [A(11, "eng", selected=True)], [S(21, "eng")])])
+    p = fake({"Anime": [eng_only]})
+    _rule(db, audio_languages="jpn,eng", subtitles="when_audio_differs")
+
+    report = audit.run_audit()
+
+    assert sorted(p.set) == sorted([(u, 1, kind, sid) for u in ("owner", "alice", "bob")
+                                    for kind, sid in (("audio", 11), ("subtitle", 0))])
+    assert report.selections == [("Dub", "audio eng, subtitles off", 3)]
+    with db.readonly_session() as s:
+        (entry,) = s.query(ActionLog).filter_by(action_taken="audit_selection").all()
+    assert '"subtitles_off": true' in entry.details
+
+    p.set.clear()
+    p.users.append("carol")
+    audit.run_audit()
+    assert sorted(p.set) == [("carol", 1, "audio", 11), ("carol", 1, "subtitle", 0)], \
+        "a user who joins later still gets subtitles off"
+
+
 def test_episode_titles_name_the_show(db, engine_mod, fake):
     show = Show(500, "Dub", [Video(501, "Pilot", [Part(5, [A(11, "eng")])], vtype="episode",
                                    show="Dub", s=1, e=2)])
@@ -389,7 +504,7 @@ def test_missing_subtitles_are_fetched_and_selected(db, engine_mod, fake):
 
     assert v.searches == [{"language": "en", "hearingImpaired": 3, "forced": 3}]
     assert report.subtitles_added == ["No Subs"]
-    assert _files(db)["1"][0] == "subtitles_added"
+    assert _files(db)["1"] == "subtitles_added"
     assert {(u, kind, sid) for u, _, kind, sid in p.set if kind == "subtitle"} == \
         {(u, "subtitle", 31) for u in ("owner", "alice", "bob")}
 
@@ -479,7 +594,6 @@ def test_dry_run_changes_nothing(db, engine_mod, fake):
     with db.readonly_session() as s:
         assert s.query(AuditSelection).count() == 0
         assert s.query(ActionLog).count() == 0
-        assert s.query(AuditRule).one().first_audited_at is None
     assert report.audited == 2
     assert report.selections and report.selections[0][2] == 3
 

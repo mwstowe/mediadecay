@@ -119,17 +119,17 @@ applies.
 
 Each rule says which audio languages are wanted, best first, and what to do
 without them (report it as wrong audio, or accept another language). It says
-when subtitles must be on (never, always, or only when the audio isn't a preferred
-language), in which language, and which kinds count, best first: `full`, `sdh`,
-`forced`. For example, `full, sdh` never counts forced "Signs & Songs" tracks, and
+when subtitles must be on (never, always, or when the audio isn't in the
+subtitle language, otherwise off), in which language, and which kinds count, best
+first: `full`, `sdh`, `forced`. For example, `full, sdh` never counts forced "Signs & Songs" tracks, and
 `full, forced` prefers regular subtitles over forced ones.
 
 What the audit does:
 
-- **Sets the tracks** in Plex for every Plex user: once per new file and user,
-  so anyone can switch afterwards. Files a rule already covers when it is created
-  are only checked, unless you use "Apply to existing files". A replaced or
-  upgraded file counts as new.
+- **Sets the tracks** in Plex for every Plex user, on every file the rule covers:
+  once per file and user, so anyone can switch afterwards. A replaced or upgraded
+  file, or a user who joins later, gets them set once too. Changing a rule's audio
+  or subtitle settings sets them once more; other edits don't.
 - **Fetches missing subtitles** through Plex's subtitle search, if the rule
   allows it: at most once a week per file and 50 searches a night.
 - **Reports** wrong audio, subtitles still missing, and untagged tracks on the

@@ -296,6 +296,8 @@ def create_app() -> Flask:
                 parts.append(f"audio {data['audio']}")
             if data.get("subtitles"):
                 parts.append(f"{data['subtitles']} subtitles on")
+            elif data.get("subtitles_off"):
+                parts.append("subtitles off")
             if "users" in data:
                 parts.append(f"{data['users']} users")
             if "language" in data:
@@ -692,21 +694,6 @@ def create_app() -> Flask:
                 db.query(AuditFile).filter(AuditFile.rule_id == rule.id).delete()
                 db.delete(rule)
                 db.commit()
-        finally:
-            db.close()
-        return redirect(url_for("audit_page"))
-
-    @app.route("/audit/rules/<int:rule_id>/apply-existing", methods=["POST"])
-    @login_required
-    def audit_rule_apply_existing(rule_id):
-        from mediadecay.models import AuditRule
-        db = get_session()
-        try:
-            rule = db.get(AuditRule, rule_id)
-            if rule is not None:
-                rule.apply_to_existing = True
-                db.commit()
-                flash("Existing files will get their tracks set once, at the next audit.", "info")
         finally:
             db.close()
         return redirect(url_for("audit_page"))

@@ -46,7 +46,7 @@
     <select name="subtitles">
       <option value="off" {% if values.subtitles == "off" %}selected{% endif %}>never (leave subtitles alone)</option>
       <option value="always" {% if values.subtitles == "always" %}selected{% endif %}>always</option>
-      <option value="when_audio_not_preferred" {% if values.subtitles == "when_audio_not_preferred" %}selected{% endif %}>only when the audio is not a preferred language</option>
+      <option value="when_audio_differs" {% if values.subtitles == "when_audio_differs" %}selected{% endif %}>when the audio is not in the subtitle language, otherwise off</option>
     </select></label></p>
   <p><label>Language<br>
     <input type="text" name="subtitle_language" value="{{ values.subtitle_language }}" placeholder="eng"></label></p>
@@ -64,8 +64,6 @@
 
   <button type="submit" class="btn btn-primary">{{ "Save" if rule else "Create" }}</button>
 </form>
-{% if not rule %}
-<p style="color:#aaa;font-size:0.85rem;max-width:44rem;">Files this rule already covers when it is created are checked and reported,
-but their tracks are not changed. Use "Apply to existing files" on the Audit page to set them once as well.</p>
-{% endif %}
+<p style="color:#aaa;font-size:0.85rem;max-width:44rem;">Tracks are set once on every file the rule covers, for each Plex user,
+so users can change them afterwards. Changing the audio or subtitle settings sets them once more; other changes don't.</p>
 {% endblock %}

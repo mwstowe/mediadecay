@@ -108,15 +108,6 @@ def test_delete_a_rule_keeps_the_once_per_user_record(db, client):
             "a new rule later must not set tracks a user already got once"
 
 
-def test_apply_to_existing_files(db, client):
-    _post(client, "/audit/rules/new", **GOOD)
-    rule = _rules(db)[0]
-
-    _post(client, f"/audit/rules/{rule.id}/apply-existing")
-
-    assert _rules(db)[0].apply_to_existing is True
-
-
 def test_problems_are_listed_and_filterable(db, client):
     _post(client, "/audit/rules/new", **GOOD)
     rid = _rules(db)[0].id
