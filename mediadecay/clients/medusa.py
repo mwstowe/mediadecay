@@ -5,6 +5,7 @@ import logging
 import requests
 
 from mediadecay.config import get_config
+from mediadecay.clients._http import raise_for_status as _ok
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ def get_all_shows() -> list[dict]:
             return _cache["shows"]
     url, headers, verify = _base()
     r = _request_with_retry(requests.get, f"{url}/api/v2/series?limit=1000", headers=headers, verify=verify)
-    r.raise_for_status()
+    _ok(r)
     data = r.json()
     with _cache_lock:
         _cache["shows"] = data
@@ -90,7 +91,7 @@ def delete_show(show_slug: str, remove_files: bool = True):
         verify=verify,
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
     with _cache_lock:
         _cache["shows"] = None
 
@@ -106,7 +107,7 @@ def ignore_episode(show_slug: str, season: int, episode: int):
         verify=verify,
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
 
 
 def refresh_show(show_slug: str):
@@ -120,7 +121,7 @@ def refresh_show(show_slug: str):
         verify=verify,
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
 
 
 def get_root_folders() -> list[str]:
@@ -147,7 +148,7 @@ def add_show(tvdb_id: int, location: str, anime: bool = False, show_list: str | 
         verify=verify,
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
 
     # Step 2: Wait for Medusa to process the add (poll until show appears)
     slug = f"tvdb{tvdb_id}"

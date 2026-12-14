@@ -4,6 +4,7 @@ import threading
 import requests
 
 from mediadecay.config import get_config
+from mediadecay.clients._http import raise_for_status as _ok
 
 DEFAULT_TIMEOUT = (10, 30)
 
@@ -47,7 +48,7 @@ def get_all_movies() -> list[dict]:
             return _cache["movies"]
     url, headers = _base()
     r = _request_with_retry(requests.get, f"{url}/api/v3/movie", headers=headers)
-    r.raise_for_status()
+    _ok(r)
     data = r.json()
     with _cache_lock:
         _cache["movies"] = data
@@ -70,7 +71,7 @@ def delete_movie(movie_id: int, delete_files: bool = True):
         params={"deleteFiles": str(delete_files).lower()},
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
     with _cache_lock:
         _cache["movies"] = None
 
@@ -78,7 +79,7 @@ def delete_movie(movie_id: int, delete_files: bool = True):
 def get_root_folders() -> list[str]:
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/rootfolder", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     return [f["path"] for f in r.json()]
 
 
@@ -86,14 +87,14 @@ def move_movie(movie_id: int, new_root_folder: str):
     """Move a movie to a new root folder."""
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/movie/{movie_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     movie = r.json()
     old_path = movie["path"]
     movie_folder = old_path.rstrip("/").split("/")[-1]
     movie["path"] = f"{new_root_folder.rstrip('/')}/{movie_folder}"
     movie["rootFolderPath"] = new_root_folder
     r = requests.put(f"{url}/api/v3/movie/{movie_id}?moveFiles=true", headers=headers, json=movie, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def get_wanted_movies() -> list[dict]:

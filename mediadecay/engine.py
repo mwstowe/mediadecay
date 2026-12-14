@@ -1327,7 +1327,7 @@ def _has_conflicting_move(result: EvalResult, dest: str) -> bool:
     try:
         for section in plex._server().library.sections():
             for loc in section.locations:
-                if dest_path.rstrip("/").startswith(loc.rstrip("/")):
+                if _path_under(dest_path, loc):
                     dest_library = section.title
                     break
             if dest_library:
@@ -1494,16 +1494,19 @@ def _do_move(result: EvalResult, dest: str):
         dest_path = dest
         dest_manager = _path_to_manager(dest_path)
 
+    # dest_path stays exactly as the apps know it (their configured root folder) and
+    # is what gets handed to them: Sonarr rejects a root it has not been given, and
+    # /pub/... resolved through a symlink to /data/public/... is not one. Only the
+    # checks on the disk below use the resolved path.
     dest_path = dest_path.rstrip("/")
+    dest_real = os.path.realpath(dest_path)
 
     # --- Pre-flight checks ---
-    # Validate dest_path is within a known manager root folder
-    dest_path = os.path.realpath(dest_path)
     if dest_manager == "none":
         raise ValueError(f"Destination path not managed by any application: {dest_path}")
-    if not os.path.isdir(dest_path):
+    if not os.path.isdir(dest_real):
         raise FileNotFoundError(f"Destination directory does not exist: {dest_path}")
-    if not os.access(dest_path, os.W_OK):
+    if not os.access(dest_real, os.W_OK):
         raise PermissionError(f"Destination not writable: {dest_path}")
 
     # Get source path and check disk space
@@ -1526,9 +1529,9 @@ def _do_move(result: EvalResult, dest: str):
             source_size = os.path.getsize(source_path)
         # Only check space if moving across filesystems
         src_dev = os.stat(source_path).st_dev
-        dst_dev = os.stat(dest_path).st_dev
+        dst_dev = os.stat(dest_real).st_dev
         if src_dev != dst_dev:
-            free_space = shutil.disk_usage(dest_path).free
+            free_space = shutil.disk_usage(dest_real).free
             if source_size > free_space * 0.95:
                 raise OSError(f"Insufficient disk space: need {source_size}, have {free_space}")
 
@@ -1576,7 +1579,7 @@ def _do_move(result: EvalResult, dest: str):
             if source_path and os.path.exists(source_path):
                 show_folder = source_path.rstrip("/").split("/")[-1]
                 new_path = f"{dest_path}/{show_folder}"
-                if source_path.rstrip("/") != new_path.rstrip("/"):
+                if _norm_path(source_path) != _norm_path(new_path):
                     shutil.move(source_path, new_path)
 
         # Mark move as completed
@@ -1605,8 +1608,8 @@ def _safe_rollback_move(new_path: str, old_path: str, title: str) -> bool:
     import os
     import shutil
 
-    if old_path.rstrip("/") == new_path.rstrip("/"):
-        return True  # Nothing moved; nothing to roll back.
+    if _norm_path(old_path) == _norm_path(new_path):
+        return True  # Same folder (even through a symlink): nothing moved, nothing to roll back.
 
     # If the destination no longer exists, the forward move never completed —
     # nothing to roll back. If the source already exists, don't clobber it.
@@ -1691,7 +1694,7 @@ def _move_sonarr_to_medusa(result: EvalResult, dest: str):
     sonarr.unmonitor_series(int(result.manager_id))
 
     # Step 1: Move files to new location
-    if old_path.rstrip("/") != new_path.rstrip("/"):
+    if _norm_path(old_path) != _norm_path(new_path):
         shutil.move(old_path, new_path)
 
     # Step 2: Add to Medusa at new path
@@ -1768,7 +1771,7 @@ def _move_medusa_to_sonarr(result: EvalResult, dest: str):
             file_map[fname] = (e["season"], e["episode"])
 
     # Step 1: Move files to new location
-    if old_path.rstrip("/") != new_path.rstrip("/"):
+    if _norm_path(old_path) != _norm_path(new_path):
         shutil.move(old_path, new_path)
 
     # Step 2: Add to Sonarr (or update path if already there)
@@ -1877,8 +1880,8 @@ def _move_medusa_to_medusa(result: EvalResult, dest: str):
     show_folder = old_path.rstrip("/").split("/")[-1]
     new_path = f"{dest}/{show_folder}"
 
-    if old_path.rstrip("/") == new_path.rstrip("/"):
-        return  # Same path, nothing to do
+    if _norm_path(old_path) == _norm_path(new_path):
+        return  # Same folder (even through a symlink), nothing to do
 
     # Step 1: Move files
     shutil.move(old_path, new_path)

@@ -4,6 +4,7 @@ import threading
 import requests
 
 from mediadecay.config import get_config
+from mediadecay.clients._http import raise_for_status as _ok
 
 DEFAULT_TIMEOUT = (10, 30)
 
@@ -47,7 +48,7 @@ def get_all_series() -> list[dict]:
             return _cache["series"]
     url, headers = _base()
     r = _request_with_retry(requests.get, f"{url}/api/v3/series", headers=headers)
-    r.raise_for_status()
+    _ok(r)
     data = r.json()
     with _cache_lock:
         _cache["series"] = data
@@ -58,7 +59,7 @@ def get_all_series() -> list[dict]:
 def get_episode_files(series_id: int) -> list[dict]:
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/episodefile", headers=headers, params={"seriesId": series_id}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     return r.json()
 
 
@@ -66,7 +67,7 @@ def delete_episode_file(episode_file_id: int):
     """Delete the file — Sonarr automatically unmonitors the episode."""
     url, headers = _base()
     r = requests.delete(f"{url}/api/v3/episodefile/{episode_file_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def get_series_by_path(path: str) -> dict | None:
@@ -84,7 +85,7 @@ def delete_series(series_id: int, delete_files: bool = True):
         params={"deleteFiles": str(delete_files).lower()},
         timeout=DEFAULT_TIMEOUT,
     )
-    r.raise_for_status()
+    _ok(r)
     with _cache_lock:
         _cache["series"] = None
 
@@ -93,19 +94,19 @@ def unmonitor_season(series_id: int, season_number: int):
     """Unmonitor a specific season so Sonarr won't re-download it."""
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/series/{series_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     series = r.json()
     for season in series.get("seasons", []):
         if season["seasonNumber"] == season_number:
             season["monitored"] = False
     r = requests.put(f"{url}/api/v3/series/{series_id}", headers=headers, json=series, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def get_episodes(series_id: int) -> list[dict]:
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/episode", headers=headers, params={"seriesId": series_id}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     return r.json()
 
 
@@ -114,13 +115,13 @@ def unmonitor_episodes(episode_ids: list[int]):
     url, headers = _base()
     r = requests.put(f"{url}/api/v3/episode/monitor", headers=headers,
                      json={"episodeIds": episode_ids, "monitored": False}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def get_root_folders() -> list[str]:
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/rootfolder", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     return [f["path"] for f in r.json()]
 
 
@@ -128,14 +129,14 @@ def move_series(series_id: int, new_root_folder: str):
     """Move a series to a new root folder."""
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/series/{series_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     series = r.json()
     old_path = series["path"]
     show_folder = old_path.rstrip("/").split("/")[-1]
     series["path"] = f"{new_root_folder.rstrip('/')}/{show_folder}"
     series["rootFolderPath"] = new_root_folder
     r = requests.put(f"{url}/api/v3/series/{series_id}?moveFiles=true", headers=headers, json=series, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def add_series(tvdb_id: int, title: str, root_folder: str):
@@ -143,7 +144,7 @@ def add_series(tvdb_id: int, title: str, root_folder: str):
     url, headers = _base()
     # Lookup the series first
     r = requests.get(f"{url}/api/v3/series/lookup?term=tvdb:{tvdb_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     results = r.json()
     if not results:
         raise ValueError(f"Series tvdb:{tvdb_id} not found in Sonarr lookup")
@@ -163,7 +164,7 @@ def add_series(tvdb_id: int, title: str, root_folder: str):
         for s in existing:
             if s.get("tvdbId") == tvdb_id:
                 return s["id"]
-    r.raise_for_status()
+    _ok(r)
     return r.json()["id"]
 
 
@@ -186,7 +187,7 @@ def rescan_series(series_id: int) -> int | None:
     url, headers = _base()
     r = requests.post(f"{url}/api/v3/command", headers=headers,
                       json={"name": "RescanSeries", "seriesId": series_id}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     if r.status_code == 201:
         return r.json().get("id")
     return None
@@ -196,11 +197,11 @@ def unmonitor_series(series_id: int):
     """Unmonitor an entire series so Sonarr won't search for anything."""
     url, headers = _base()
     r = requests.get(f"{url}/api/v3/series/{series_id}", headers=headers, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     series = r.json()
     series["monitored"] = False
     r = requests.put(f"{url}/api/v3/series/{series_id}", headers=headers, json=series, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
 
 
 def rename_series(series_id: int) -> int | None:
@@ -208,7 +209,7 @@ def rename_series(series_id: int) -> int | None:
     url, headers = _base()
     r = requests.post(f"{url}/api/v3/command", headers=headers,
                       json={"name": "RenameSeries", "seriesIds": [series_id]}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     if r.status_code == 201:
         return r.json().get("id")
     return None
@@ -221,7 +222,7 @@ def manual_import(series_id: int, files: list[dict]) -> int | None:
     url, headers = _base()
     r = requests.post(f"{url}/api/v3/command", headers=headers,
                       json={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=DEFAULT_TIMEOUT)
-    r.raise_for_status()
+    _ok(r)
     if r.status_code == 201:
         return r.json().get("id")
     return None
