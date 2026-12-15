@@ -153,6 +153,9 @@ What the audit does:
 - **Checks tagged audio** (1.7.1), by listening to one clip per track, and writes the
   language heard into the file when the tag is wrong or missing (mkvpropedit for MKV,
   an in-place edit for MP4), logged in the action log and the nightly email.
+- **Reads text in the picture** (1.8.0, with tesseract): burned-in subtitles (a
+  finding to replace, even in your subtitle language) and end credits in another
+  language (a foreign-market release).
 
 It reads the language tags on each track. Audio without a tag, or with a wrong one, is identified
 by listening, if whisper.cpp is installed (see

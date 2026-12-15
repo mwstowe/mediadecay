@@ -1161,3 +1161,39 @@ def test_tagged_checks_are_limited_per_run(db, engine_mod, fake, ears, monkeypat
     assert len(checked) == 1
     audit.run_audit()
     assert sorted(checked) == ["/media/1.mkv", "/media/2.mkv"], "the rest the next night"
+
+
+# --- text in the picture (phase 3) ---
+
+def test_burned_in_subtitles_are_a_finding_and_read_once(db, engine_mod, fake, monkeypatch):
+    reads = []
+    monkeypatch.setattr(audit.ocr, "available", lambda: True)
+    monkeypatch.setattr(audit.ocr, "check", lambda path, dur: reads.append(path) or
+                        {"subtitles": "eng", "subtitle_frames": 6, "credits": None})
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    report = audit.run_audit()
+    audit.run_audit(full=True)
+
+    assert reads == ["/media/1.mkv"], "the picture is read once"
+    assert report.foreign and report.foreign[0][1] == "burned-in subtitles eng"
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert json.loads(row.foreign)["signals"] == ["burned-in subtitles eng"]
+        assert json.loads(row.picture_text)["subtitles"] == "eng"
+
+
+def test_picture_reads_are_limited_per_run(db, engine_mod, fake, monkeypatch):
+    monkeypatch.setattr(audit, "OCR_PER_RUN", 1)
+    reads = []
+    monkeypatch.setattr(audit.ocr, "available", lambda: True)
+    monkeypatch.setattr(audit.ocr, "check", lambda path, dur: reads.append(path) or
+                        {"subtitles": None, "subtitle_frames": 0, "credits": None})
+    fake({"Anime": [dual(pid=1, key=100), dual(pid=2, key=200)]})
+    _rule(db)
+
+    audit.run_audit()
+    audit.run_audit()
+
+    assert sorted(reads) == ["/media/1.mkv", "/media/2.mkv"]

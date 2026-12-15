@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
-from mediadecay import speech, tagging
+from mediadecay import ocr, speech, tagging
 from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
@@ -55,6 +55,8 @@ COUNT_TIMEOUT = 600  # seconds per file
 DETECT_PER_RUN = 100
 # Tagged audio tracks checked by listening (speech.verify), per run.
 TAG_CHECKS_PER_RUN = 600
+# Files whose picture is read for burned-in text (ocr.check, ~45 s each), per run.
+OCR_PER_RUN = 100
 
 # --- languages ---------------------------------------------------------------
 
@@ -297,6 +299,36 @@ def validate_settings(s: dict) -> list[str]:
     return errors
 
 
+def _ok_languages(rule, original=None) -> set:
+    """Languages that aren't foreign for a file: audio choices, the original, the
+    subtitle language (and "can't tell")."""
+    ok = set().union(*[langs for _, langs in _wanted_audio(rule, original)])
+    ok |= {norm_lang(rule.subtitle_language)} | _UNTAGGED
+    if original:
+        ok |= original_matches(original)
+    return ok
+
+
+def picture_signals(picture, rule, original=None) -> tuple[list, set]:
+    """Signals from text burned into the picture (ocr.check): burned-in subtitles in a
+    foreign language, or in the subtitle language (they can't be turned off), and
+    end credits in a foreign language."""
+    if not picture:
+        return [], set()
+    ok = _ok_languages(rule, original)
+    signals, foreign = [], set()
+    burned = picture.get("subtitles")
+    if burned and burned != "und":
+        signals.append(f"burned-in subtitles {burned}")
+        if burned not in ok:
+            foreign.add(burned)
+    credits = picture.get("credits")
+    if credits and credits not in ok:
+        signals.append(f"credits in {credits}")
+        foreign.add(credits)
+    return signals, foreign
+
+
 def foreign_signals(part, rule, original=None, looks_full=frozenset()) -> tuple[list, set]:
     """(signals, foreign languages) when the file looks like a release made for another
     market (audit phase 2), else ([], set()).
@@ -311,10 +343,7 @@ def foreign_signals(part, rule, original=None, looks_full=frozenset()) -> tuple[
     A secondary dub alone, or forced subtitles without a matching dub, is not a signal
     (US discs with a Spanish dub; streaming releases with many subtitle languages).
     """
-    ok = set().union(*[langs for _, langs in _wanted_audio(rule, original)])
-    ok |= {norm_lang(rule.subtitle_language)} | _UNTAGGED
-    if original:
-        ok |= original_matches(original)
+    ok = _ok_languages(rule, original)
     signals, foreign = [], set()
     audio = [a for a in part.audioStreams() if not _is_commentary(a)]
     dubs = {norm_lang(a.languageCode) for a in audio} - ok
@@ -383,6 +412,7 @@ class AuditReport:
     line_reads: int = 0
     detections: int = 0
     tag_checks: int = 0
+    ocr_checks: int = 0
     tags_written: list = field(default_factory=list)     # (title, changes), this run
     open_problems: int = 0
     users_without_token: list = field(default_factory=list)
@@ -458,7 +488,8 @@ def _parts(video):
     return [p for media in getattr(video, "media", []) for p in media.parts]
 
 
-def _due(part, rule, row, selections, users, full, now, original=None, listen=True) -> bool:
+def _due(part, rule, row, selections, users, full, now, original=None, listen=True,
+         look=True) -> bool:
     if full or row is None:
         return True
     if uses_original(rule) and getattr(row, "original_language", None) != original:
@@ -469,6 +500,9 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
         return True
     if listen and not getattr(row, "audio_checked", False) and speech.available():
         return True  # a track not listened to yet (the per-run limits, or no whisper)
+    if (look and not getattr(row, "picture_text", None) and row.status != "broken"
+            and ocr.available()):
+        return True  # the picture not read yet
     if (row.status == "subtitles_missing" and rule.fetch_subtitles
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
@@ -795,6 +829,27 @@ def _load_heard(value) -> tuple[dict, list]:
     return dict(data), []
 
 
+def _picture(video, part, row, report):
+    """(ocr.check result or None, value to keep): once per file, kept with the result,
+    at most OCR_PER_RUN files a run."""
+    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    kept = getattr(row, "picture_text", None) if same_file else None
+    if kept:
+        try:
+            return json.loads(kept), kept
+        except ValueError:
+            pass
+    if report.ocr_checks >= OCR_PER_RUN or not ocr.available() or not part.file:
+        return None, None
+    report.ocr_checks += 1
+    try:
+        result = ocr.check(part.file, getattr(video, "duration", None))
+    except Exception as e:
+        log.info(f"Audit: could not read the picture of {part.file}: {e}")
+        return None, None
+    return result, json.dumps(result, sort_keys=True)
+
+
 def _detect_untagged(video, part, row, report):
     """({audio key: language heard or None}, the value to keep, every track checked).
 
@@ -968,6 +1023,9 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                          for _, tag, h in fixes)
 
     signals, foreign_langs = foreign_signals(part, rule, original, looks_full)
+    picture, picture_text = _picture(video, part, row, report)
+    more, more_langs = picture_signals(picture, rule, original)
+    signals, foreign_langs = signals + more, foreign_langs | more_langs
     source = None
     if (signals or status == "wrong_audio") and sources is not None:
         try:
@@ -1011,6 +1069,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.subtitle_lines = subtitle_lines
         rec.audio_detected = audio_detected
         rec.audio_checked = audio_checked
+        rec.picture_text = picture_text
         rec.integrity = integrity
         rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
                        if signals else None)
@@ -1100,7 +1159,8 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                     original, _source = originals.lookup(item)
                 work = [p for p in _parts(video)
                         if _due(p, rule, files.get(str(p.id)), selections, users, full, now,
-                                original, listen=report.tag_checks < TAG_CHECKS_PER_RUN)]
+                                original, listen=report.tag_checks < TAG_CHECKS_PER_RUN,
+                                look=report.ocr_checks < OCR_PER_RUN)]
                 if not work:
                     continue
                 video.reload()

@@ -1,6 +1,6 @@
 # Audit, phase 3: what files really contain
 
-Status: spec with decisions (2026-12-14); being built. Notes: audit-phase3-notes.md.
+Status: built (1.7.0-1.8.0, 2026-12-14). Notes: audit-phase3-notes.md.
 
 Phases 1 and 2 trust the tags. Phase 3 checks the content: whether the file is whole,
 whether the audio is what its tag says, and whether there is text burned into the
@@ -100,6 +100,17 @@ email), then Plex is asked to re-read the item. Checked on zou: To Your Eternity
 English and Japanese, My Hero Academia French, SPY x FAMILY Japanese all agree with
 their tags (~3 s a track); the writes were tried on copies (MP4 und -> jpn, MKV jpn -> fre),
 size unchanged, files decode.
+
+Built in 1.8.0: text in the picture (mediadecay/ocr.py). 12 frames from the middle 80%,
+lower quarter (stops after 6 without text), and 12 from the last 2.5 minutes. Subtitles:
+text in 4+ frames; language by common words. Credits: language by job-title terms only
+(song lyrics shown over the credits use common words). Words shared by languages count
+for none. ~45 s a file, once per file, 100 files a night. Checked on zou: Attack on Titan
+S03E01 burned-in English; Rick and Morty S08E09 and My Hero Academia S01E06 French
+credits; SPY x FAMILY S01E01 nothing. Signals: "burned-in subtitles <lang>" (a finding
+also in the subtitle language), "credits in <lang>" (foreign only). Replacement searches
+skip releases marked HC / HardSub. Packages: app-text/tesseract 5.5.3 and
+app-text/tessdata_fast with l10n fr es pt de it ja (/etc/portage/package.use/mediadecay-ocr).
 
 Releases: 1.7.0 broken files; 1.7.1 tagged-audio check and tag correction; 1.8.0 text
 in the picture.

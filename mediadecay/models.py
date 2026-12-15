@@ -204,6 +204,8 @@ class AuditFile(Base):
     integrity: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Every audio track listened to (or nothing to listen to): not due for it again.
     audio_checked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Text burned into the picture (ocr.check): {"subtitles": lang, "credits": lang, ...}
+    picture_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
     # and where the file came from in the managing app.
     foreign: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -124,6 +124,8 @@ def _no_real_listening(monkeypatch):
     not installed unless a test says otherwise."""
     from mediadecay import speech
     monkeypatch.setattr(speech, "available", lambda: False)
+    from mediadecay import ocr
+    monkeypatch.setattr(ocr, "available", lambda: False)
 
 
 @pytest.fixture(autouse=True)

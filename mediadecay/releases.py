@@ -27,6 +27,7 @@ TAG_PREFIX = "md-block-"
 # Rejections an interactive search gives every same-quality release while the old file
 # is still there; they don't apply once it is deleted.
 _UPGRADE_REJECTIONS = ("upgrade", "cutoff", "existing file", "on disk", "equal or higher")
+HARDSUB = re.compile(r"(?<![a-z])(hc|hardsubs?|hardsubbed|hardcoded)(?![a-z])", re.I)
 MARKERS = re.compile(r"(?<![a-z])(adn|vostfr|vff|vfq|vfi|truefrench|french|subfrench|"
                      r"german|ger|ita|spa|castellano|latino|dublado|legendado)(?![a-z])", re.I)
 
@@ -301,6 +302,8 @@ def _candidate(releases, fix):
             continue
         if fix.release_name and r.get("title") == fix.release_name:
             continue
+        if HARDSUB.search(r.get("title") or ""):
+            continue  # burned-in subtitles can't be turned off
         codes = {languages.from_name(x.get("name")) for x in r.get("languages") or []}
         codes.discard(None)  # Unknown / Original: the app couldn't tell, so no objection
         if codes & bad:

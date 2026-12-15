@@ -490,3 +490,22 @@ def test_the_rule_decides_whether_a_broken_file_waits_for_a_replacement(apps, db
     assert deleted is delete
     assert (("search", "sonarr", (9005,)) in apps.calls) is delete
     assert not any(c[0] == "profile" for c in apps.calls), "no group block for a broken file"
+
+
+# --- text in the picture (phase 3) ---
+
+def test_picture_signals():
+    picture = {"subtitles": "eng", "credits": "fra"}
+
+    signals, langs = audit.picture_signals(picture, ANIME)
+
+    assert signals == ["burned-in subtitles eng", "credits in fra"]
+    assert langs == {"fra"}, "English is the subtitle language: a finding, not a foreign one"
+    assert audit.picture_signals({"subtitles": "und", "credits": None}, ANIME) == ([], set())
+
+
+def test_replacements_with_burned_in_subtitles_are_skipped():
+    fix = SimpleNamespace(bad_languages=None, want_languages=None, group=None, release_name="old")
+    offered = [R("Show.S01E01.1080p.HC.WEB-DL-GRP"), R("Show.S01E01.HardSub.720p-X"), R("Show.S01E01.1080p-GOOD")]
+
+    assert releases._candidate(offered, fix)["title"] == "Show.S01E01.1080p-GOOD"
