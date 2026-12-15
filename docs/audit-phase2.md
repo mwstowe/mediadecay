@@ -1,35 +1,41 @@
 # Audit, phase 2: wrong releases: find them, block their source, replace them
 
-Status: spec for review (second draft, 2026-12-14). Not built. Background and the
-library checks are in audit-phase2-notes.md.
+Status: spec, third draft (2026-12-14), with the decisions below. Not built.
+Background and the library checks are in audit-phase2-notes.md.
 
 ## What it is for
 
 Phase 1 sets tracks and fetches subtitles. Some files can't be fixed that way: the
 release itself is wrong. Phase 2 finds them, shows where they came from, and, after you
-confirm, blocks that source in the managing app and has the app replace the files.
+confirm: blocks that source for the title, marks the specific release as never to be
+fetched again, and replaces the file.
 
 Seen on zou (2026-12-14):
 
-- My Hero Academia (Sonarr, series 99): 30 episodes (S01E05-13, S02E05-25), all from
-  the release group ADNSTREAM (the French service ADN), e.g.
+- **My Hero Academia** (Sonarr, series 99): 30 episodes (S01E05-13, S02E05-25), all
+  from the group ADNSTREAM (the French service ADN), e.g.
   `My.Hero.Academia.S01E05.Mes.capacites.actuelles.1080p.ADN.WEB-DL.DUAL.AAC2.0.H.264-ADNSTREAM`:
   French and Japanese audio, French forced subtitles, no English subtitles. Sonarr
-  grabbed them on 2026-07-10 as quality upgrades, because nothing scores them down:
-  Sonarr (4.0.20) and Radarr (7.1.1) have no custom formats and no release profiles.
-- Rick and Morty S08E09 (Medusa): French audio first and default, English second,
-  French subtitles only.
+  grabbed them on 2026-07-10 as quality upgrades; Sonarr (4.0.20) and Radarr (7.1.1)
+  have no custom formats or release profiles that would stop them.
+- **Rick and Morty S08E09** (Medusa): `rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson`:
+  French audio first and default, English second, French subtitles only. The group,
+  higgsboson, also supplied 10 other files to 5 other shows (Ted Lasso, The Last of Us,
+  Star Trek: Strange New Worlds, Shrinking, The Walking Dead: Dead City), so a block
+  must be per title, not global.
+- "multi" in a release name is no signal on its own: it is in hundreds of fine
+  dual-audio releases here (Futurama 42, Re:ZERO 29, Bob's Burgers 21, ...).
 
 ## Findings
 
 | Status | When | Example |
 |---|---|---|
 | wrong audio (phase 1) | no track in a wanted audio language | English dub, Japanese wanted |
-| foreign-market release (new) | the wanted audio is there, but the release was made for another market | My Hero Academia (ADNSTREAM), Rick and Morty S08E09 |
+| foreign-market release (new) | the wanted audio is there, but the release was made for another market | My Hero Academia (ADNSTREAM), Rick and Morty S08E09 (higgsboson) |
 
 A **foreign language** for a file is one that is not in the rule's audio choices, not
 the title's original language, and not the subtitle language. A file is a
-foreign-market release when any of these hold:
+foreign-market release when any of these hold (decided):
 
 1. an audio track is in a foreign language (worse when it comes first or is default);
 2. a forced subtitle track is in a foreign language (signs translated for that market);
@@ -40,96 +46,91 @@ English is a choice or the subtitle language.
 
 ### Where each file came from
 
-For every finding the audit records what the managing app knows about the file:
+- **Sonarr / Radarr:** the release group, the release name (`sceneName`), the languages
+  the app recorded (for the ADN files: French, Japanese), and the download ("grabbed")
+  record if there is one.
+- **Medusa:** the episode's `release.name` and `release.group`
+  (`rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson`, `higgsboson`).
 
-- **Sonarr / Radarr:** the release group, the release name (`sceneName`), and the
-  languages the app recorded (for the ADN files: French, Japanese).
-- **Medusa:** the release name it stored for the episode, and the group parsed from it.
-  (To verify: which API field holds it.)
-- Market markers in the release name (ADN, VOSTFR, VFQ, FRENCH, MULTi, ...), as
-  evidence shown next to the finding.
+## The Audit page: wrong releases
 
-## Blocking the source (after confirmation)
+Grouped by title and source:
 
-The Audit page gets a section, **Release groups to block**, built from the findings:
+| Title | App | Group | Wrong files | Other files from this group (this title / elsewhere) | Blocked for this title? |
+|---|---|---|---|---|---|
+| My Hero Academia | Sonarr | ADNSTREAM | 30 | 0 / 0 | no |
+| Rick and Morty | Medusa | higgsboson | 1 | 2 / 10 | no |
 
-| Group | App | Wrong files | Other files from this group | Blocked? |
-|---|---|---|---|---|
-| ADNSTREAM | Sonarr | 30 (My Hero Academia) | 0 | no |
+"Other files from this group" shows what a block would also catch in this title, and
+that blocks don't reach other titles. A file without a known group is listed on its
+own, with its release name.
 
-"Other files from this group" counts that group's files the audit found fine, so you
-see what a block would also catch. A group is only offered when the app recorded one;
-otherwise the finding is listed with its release name, to block by hand.
+**Fix** opens a confirmation page listing exactly what will change in which app:
+the block for the title, the releases that will be marked never to fetch again, and
+the files that will be replaced, with **search for replacements now** on by default
+(decided). Nothing in an app changes until you confirm, and every change is written to
+the action log. The same page works for one file (a wrong-audio file not tied to a bad
+group, decided: in phase 2) or for a whole group within a title.
 
-**Block** opens a confirmation page that lists exactly what will change in which app,
-and a checkbox **search for replacements now** (on by default). Nothing in an app
-changes until you confirm. Each change is written to the action log.
+## What a fix does
 
-### Sonarr and Radarr: a custom format
+### 1. Block the source, for that title only (decided)
 
-MediaDecay keeps one custom format in each app, **MediaDecay: blocked releases**:
+- **Sonarr / Radarr:** a release profile, **MediaDecay: blocked releases**, with
+  "must not contain" terms for the blocked groups, matching the group at the end of the
+  release name (e.g. `/-ADNSTREAM$/i`), and limited by a tag to the titles it is for.
+  MediaDecay creates a tag per blocked group and title pair only if needed; in practice
+  one profile per group with a tag `md-block-adnstream` on the series concerned. Custom
+  formats were considered: their scores belong to quality profiles, which titles share
+  (My Hero Academia uses "Any"), so they can't be limited to one title.
+- **Medusa:** the group is added to that show's ignored words (`release.ignoredWords`),
+  not to the global list (decided), so Ted Lasso etc. are untouched.
 
-- a release-group condition per blocked group (matching the whole group name, e.g.
-  `^ADNSTREAM$`), any one of which matches;
-- scored **-10000 on every quality profile**.
+MediaDecay only adds to what it created (its release profile, its tags, words it added
+to a show) and lists those on the Audit page, with an **unblock** action.
 
-With the profiles' minimum score at 0 (as now), that does two things:
+### 2. Never fetch that release again (decided)
 
-1. **Blocks new grabs:** a release from a blocked group scores below the minimum and
-   is rejected, for every series or movie.
-2. **Replaces what is already there:** the existing files from that group now score
-   -10000, so any acceptable release from another group is an upgrade. Sonarr/Radarr
-   replace them through their normal upgrade path, keeping each old file until the new
-   one is imported.
+- **Sonarr / Radarr:** the file's download record is marked failed, which blocklists
+  that exact release. No download record (imported by hand): the release name is listed
+  as "not blocklisted, no download record", and the title block (1) still applies.
+- **Medusa:** the episode is set to **Failed**, which records the release as failed (its
+  failed-download handling is on, and set not to delete files) and has Medusa search
+  again. (To verify on zou with Rick and Morty S08E09: that the old file stays until the
+  new one is in.)
 
-Chosen over a release profile ("must not contain"), which would only stop new grabs and
-leave the 30 existing files alone. MediaDecay creates the custom format the first time
-and adds conditions to it afterwards; it does not touch any other custom format or
-profile setting. If a profile's minimum score has been changed so that -10000 would not
-be below it, the confirmation page says so and the block is not applied to that profile.
+### 3. Replace the file
 
-**To verify on first use:** that Sonarr 4 treats a same-quality release with a higher
-custom-format score as an upgrade when the quality cutoff is already met (My Hero
-Academia's "Any" profile has cutoff 1). The first block is tried on one episode's search
-before the rest.
-
-### Medusa: ignored words
-
-Medusa has no custom formats. Blocking adds the group to Medusa's global ignored words
-(the same list you use today), so its releases are not grabbed again. Medusa does not
-upgrade on its own, so replacement is done per episode (below). (To verify: the API for
-reading and changing the ignored words.)
-
-## Replacing the files
-
-- **Sonarr / Radarr, after a block:** the audit asks the app to search the affected
-  episodes or movies (at most 10 a night, the rest on following nights) and the app
-  upgrades them as above. Nothing is deleted by MediaDecay.
-- **Medusa, after a block:** the episode is set to Wanted so Medusa searches and
-  replaces it (to verify: that Medusa keeps the old file until the new one is in).
-  At most 10 a night.
-- **Wrong audio not tied to a group** (e.g. one dubbed file from a group that is
-  otherwise fine): offered per file, after confirmation: blocklist that one release in
-  the app (mark its download failed) and search. If the app won't count the
-  replacement as an upgrade, the file is reported as "needs a manual replace".
-- **After import:** a replaced file is audited like any new file (tracks set once per
+- **Sonarr / Radarr:** a same-quality release is not an upgrade, so the app won't import
+  one over the existing file. So: ask the app for the episode's (movie's) releases (its
+  interactive search) and keep the ones it accepts, that the block and blocklist leave
+  in, and whose languages include the wanted audio. **If one is there:** delete the file
+  and grab that release. **If none is:** keep the file and look again every 7 days; the
+  finding shows "searched, nothing found yet". No episode is left without a file because
+  of MediaDecay.
+- **Medusa:** step 2's search replaces it.
+- **No nightly limit for confirmed fixes** (decided: 10 was too low). A ceiling of
+  200 searches a run (`audit.replace_per_run`) only keeps a very large fix from
+  flooding the indexers in one night; the rest continue the next night.
+- **After import:** the new file is audited like any new file (tracks set once per
   user). If it is wrong too, it is a finding again.
-- **No replacement yet:** the finding stays, with "searched, nothing found yet"; the
-  audit asks again every 7 days.
+
+## To verify while building (on zou, with your OK at each step)
+
+1. Sonarr: tag-limited release profile rejects ADNSTREAM for My Hero Academia only.
+2. Sonarr: mark failed, delete, grab, import on one My Hero Academia episode first.
+3. Medusa: per-show ignored words and Failed status on Rick and Morty S08E09.
 
 ## Not in phase 2
 
 Burned-in subtitles and credits, broken files, and audio that isn't what its tag says:
 phase 3 (audit-phase3-notes.md).
 
-## Decisions to make
+## Decisions (2026-12-14)
 
-1. The custom format scored -10000 on every quality profile (not only the profiles of
-   the affected titles)?
-2. "Search for replacements now" on by default on the confirmation page, at most 10
-   searches a night?
-3. Medusa: block via global ignored words, and replace by setting episodes to Wanted,
-   once both are verified on zou?
-4. Signals 1-3 as the definition of a foreign-market release?
-5. Per-file "blocklist this release and search" for wrong audio not tied to a group:
-   in phase 2, or later?
+1. Blocks apply only to the affected titles.
+2. "Search for replacements now" on by default; no low nightly limit.
+3. Medusa: ignored words (per show, see above) and the Failed status, once verified.
+4. Signals 1-3 define a foreign-market release; a fix replaces the file, marks the
+   release never to be fetched again, and blocks the source.
+5. Per-file fixes for wrong audio not tied to a group are part of phase 2.
