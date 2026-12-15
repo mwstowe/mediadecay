@@ -124,7 +124,8 @@ def _migrate():
                     return  # table doesn't exist (shouldn't happen post create_all)
                 if col not in existing:
                     defstr = f" DEFAULT {default}" if default is not None else ""
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}{defstr}")
+                    # Quoted: a column may be named after an SQL keyword ("foreign").
+                    conn.execute(f'ALTER TABLE {table} ADD COLUMN "{col}" {coltype}{defstr}')
             except sqlite3.OperationalError as e:
                 # Isolate: a single failing ALTER must not abort the whole run.
                 log.warning(f"Migration: could not add {table}.{col}: {e}")
@@ -133,7 +134,7 @@ def _migrate():
             try:
                 existing = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
                 if col in existing:
-                    conn.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+                    conn.execute(f'ALTER TABLE {table} DROP COLUMN "{col}"')
             except sqlite3.OperationalError as e:
                 log.warning(f"Migration: could not drop {table}.{col}: {e}")
 

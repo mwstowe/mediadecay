@@ -101,3 +101,33 @@ def test_migrate_runs_twice_without_error(db):
     # Running _migrate directly a second time must be a no-op, not raise.
     db._migrate()
     db._migrate()
+
+
+def test_upgrades_a_1_5_audit_files_table(tmp_path, monkeypatch):
+    """1.6.0 adds audit_files.foreign: FOREIGN is an SQL keyword, so the ALTER must quote it."""
+    from mediadecay import config as config_mod
+    from mediadecay import db as db_mod
+
+    db_path = str(tmp_path / "v151.db")
+    cfg = {"database": {"path": db_path},
+           "plex": {"url": "x", "token": "y"},
+           "web": {"secret_key": "s", "admin_password": "p"}}
+    monkeypatch.setattr(config_mod, "get_config", lambda: cfg)
+    monkeypatch.setattr(db_mod, "get_config", lambda: cfg)
+    config_mod._config = cfg
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE audit_files (id INTEGER PRIMARY KEY, part_id VARCHAR, status VARCHAR)")
+    conn.commit()
+    conn.close()
+    try:
+        db_mod._engine = None
+        db_mod._SessionLocal = None
+        db_mod.init_db()
+
+        cols = _columns(db_path, "audit_files")
+        for c in ("foreign", "source_app", "release_group", "audio_detected", "subtitle_lines"):
+            assert c in cols, c
+    finally:
+        db_mod._engine = None
+        db_mod._SessionLocal = None
+        config_mod._config = None
