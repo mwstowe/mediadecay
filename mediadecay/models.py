@@ -167,6 +167,7 @@ class AuditRule(Base):
     set_selection: Mapped[bool] = mapped_column(Boolean, default=True)
     fetch_subtitles: Mapped[bool] = mapped_column(Boolean, default=False)
     release_fixes: Mapped[str] = mapped_column(String, default="list")  # list / auto (phase 2)
+    broken_files: Mapped[str] = mapped_column(String, default="replace_first")  # / delete_now
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -199,6 +200,8 @@ class AuditFile(Base):
     subtitle_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Languages heard on untagged audio tracks ({"stream index": code or null}).
     audio_detected: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Phase 3: "ok", or why the file is broken; kept so a file is checked once.
+    integrity: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
     # and where the file came from in the managing app.
     foreign: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -276,6 +279,8 @@ class ReleaseFix(Base):
     # queued -> waiting (nothing found yet) / grabbed / searching (Medusa) -> done; or error
     state: Mapped[str] = mapped_column(String, default="queued")
     blocklisted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A broken file under a rule set to "delete and search right away".
+    delete_anyway: Mapped[bool] = mapped_column(Boolean, default=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_release: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

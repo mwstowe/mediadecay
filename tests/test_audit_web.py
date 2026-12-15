@@ -360,3 +360,11 @@ def test_release_fixes_value_is_checked(db, client):
     r = _post(client, "/audit/rules/new", **dict(GOOD, release_fixes="sometimes"))
 
     assert "Wrong releases: list them" in r.get_data(as_text=True) and _rules(db) == []
+
+
+def test_the_rule_form_has_the_broken_files_setting(db, client):
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+    assert '<select name="broken_files">' in page and "delete and search right away" in page
+
+    _post(client, "/audit/rules/new", **dict(GOOD, broken_files="delete_now"))
+    assert _rules(db)[0].broken_files == "delete_now"

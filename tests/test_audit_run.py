@@ -1033,3 +1033,42 @@ def test_a_normal_file_has_no_source_lookup(db, engine_mod, fake):
 
     with db.readonly_session() as s:
         assert s.query(AuditFile).one().source_app is None
+
+
+# --- broken files (phase 3) ---
+
+def test_a_broken_file_is_reported_and_left_alone(db, engine_mod, fake, monkeypatch):
+    checks = []
+
+    def reason(path, duration_ms=None, typical_ms=None, season=None):
+        checks.append(path)
+        return "can't be read (Invalid data found when processing input)"
+    monkeypatch.setattr(audit, "broken_reason", reason)
+    monkeypatch.setattr(audit.os.path, "exists", lambda p: True)
+    p = fake({"Anime": [dual()]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.statuses["broken"] == 1 and p.set == [], "no tracks set on a broken file"
+    assert report.attention[0][1] == "broken"
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert row.status == "broken" and row.integrity.startswith("can't be read")
+    audit.run_audit(full=True)
+    assert checks == ["/media/1.mkv"], "checked once per file"
+
+
+def test_a_good_file_is_checked_once(db, engine_mod, fake, monkeypatch):
+    checks = []
+    monkeypatch.setattr(audit, "broken_reason", lambda path, *a, **k: checks.append(path))
+    monkeypatch.setattr(audit.os.path, "exists", lambda p: True)
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    audit.run_audit()
+    audit.run_audit(full=True)
+
+    assert checks == ["/media/1.mkv"]
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().integrity == "ok"

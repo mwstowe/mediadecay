@@ -86,5 +86,11 @@ here), then OCR (new software, the slowest).
    piece is missing).
 6. Burned-in subtitles in the subtitle language are a finding to replace.
 
+Built in 1.7.0: broken files. Checked on zou: The Ancient Magus' Bride S01E11 (only 0.5
+min), Mr. Osomatsu S01E01 (2.1 min) and S01E09 (unreadable), To Your Eternity S01E02
+(unreadable), My Hero Academia S03E01 (1.5 min) found; a Monogatari special and normal
+episodes fine. 0.1 s for a broken file, 1-2 s for a good one (the end is decoded); the
+result is kept, so each file is checked once.
+
 Releases: 1.7.0 broken files; 1.7.1 tagged-audio check and tag correction; 1.8.0 text
 in the picture.

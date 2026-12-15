@@ -90,6 +90,13 @@
     <br><small style="color:#aaa;">Fixing: block the release group for that title only, blocklist the exact release, and replace
     the file once a suitable replacement is found (the file is deleted only then). Automatic fixes run after the nightly
     audit; each is in the action log and the nightly email, and blocks can be removed on the Audit page.</small></p>
+  <p><label>Broken files (unreadable, damaged, or far too short)<br>
+    <select name="broken_files">
+      <option value="replace_first" {% if values.broken_files != "delete_now" %}selected{% endif %}>replace only once a replacement is found</option>
+      <option value="delete_now" {% if values.broken_files == "delete_now" %}selected{% endif %}>delete and search right away</option>
+    </select></label>
+    <br><small style="color:#aaa;">Used when a broken file is fixed (by you, or automatically above). A broken file has nothing
+    worth keeping; "right away" deletes it even if no replacement is offered yet, and lets the app keep searching.</small></p>
   <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label></p>
 
   <button type="submit" class="btn btn-primary">{{ "Save" if rule else "Create" }}</button>

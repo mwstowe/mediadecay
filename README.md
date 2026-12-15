@@ -146,6 +146,10 @@ What the audit does:
   tag-limited release profile, or the Medusa show's ignored words), blocklists the
   exact release, and replaces the file: it is deleted only once a suitable
   replacement has been found. See docs/audit-phase2.md.
+- **Finds broken files** (1.7.0): unreadable, missing audio or video, damaged near the
+  end, or far shorter than the show's other episodes. Fixed like a wrong release (no
+  group block); per rule, a broken file is replaced once a replacement is found, or
+  deleted and searched for right away. See docs/audit-phase3.md.
 
 It reads the language tags on each track. Audio without a tag is identified by
 listening to three short clips, if whisper.cpp is installed (see

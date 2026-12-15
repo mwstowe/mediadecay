@@ -7,7 +7,9 @@ re-downloaded. See docs/audit-phase1.md.
 """
 import json
 import logging
+import os
 import re
+import statistics
 import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
@@ -34,7 +36,11 @@ KINDS = ("full", "sdh", "forced")
 SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
 # Statuses that need attention, for the Audit page and the nightly email.
-ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown")
+ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken")
+# Broken files (phase 3): shorter than this share of the show's typical episode,
+# when that typical length is at least BROKEN_MIN_TYPICAL minutes (not season 0).
+BROKEN_SHORT = 0.5
+BROKEN_MIN_TYPICAL = 10
 MAX_AUDIO_CHOICES = 3
 MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
@@ -284,6 +290,8 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("If no preferred audio: report or accept")
     if s.get("release_fixes", "list") not in ("list", "auto"):
         errors.append("Wrong releases: list them, or fix them automatically")
+    if s.get("broken_files", "replace_first") not in ("replace_first", "delete_now"):
+        errors.append("Broken files: replace once a replacement is found, or delete and search right away")
     return errors
 
 
@@ -390,7 +398,7 @@ def _snapshot(row) -> SimpleNamespace:
     return SimpleNamespace(**{c.name: getattr(row, c.name) for c in row.__table__.columns})
 
 
-def _covered_videos(rules, report):
+def _covered_videos(rules, report, typical=None):
     """(video, rule, title) for every movie and episode an enabled rule covers.
 
     A show or movie rule beats the library rule. Listing gives each file's part id
@@ -404,7 +412,14 @@ def _covered_videos(rules, report):
 
     def videos(item, rule):
         if item.type == "show":
-            for ep in item.episodes():
+            episodes = item.episodes()
+            if typical is not None:
+                lengths = [e.duration for e in episodes
+                           if getattr(e, "duration", None) and (e.parentIndex or 0) != 0]
+                median = statistics.median(lengths) if lengths else None
+                for e in episodes:
+                    typical[str(e.ratingKey)] = median
+            for ep in episodes:
                 yield ep, rule, f"{item.title} - S{(ep.parentIndex or 0):02d}E{(ep.index or 0):02d}", item
         elif item.type in ("movie", "episode"):
             yield item, rule, item.title, item
@@ -702,6 +717,69 @@ def _audio_key(stream) -> str:
     return str(index if index is not None else f"id{stream.id}")
 
 
+_DAMAGED = re.compile(r"invalid data|end of file|truncat|corrupt|moov atom not found|"
+                      r"ebml header|error while decoding|could not find codec", re.I)
+
+
+def broken_reason(path, duration_ms=None, typical_ms=None, season=None) -> str | None:
+    """Why a file is broken, or None when it reads fine (audit phase 3).
+
+    Unreadable, no audio or no video stream, decoding fails near the end, or far
+    shorter than its show's typical episode (outside season 0). A file that doesn't
+    exist is not called broken (a missing mount would make every file look broken)."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "format=duration:stream=codec_type", "-of", "json", path],
+                           capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.info(f"Audit: could not check {path}: {e}")
+        return None
+    try:
+        info = json.loads(r.stdout or "{}")
+    except ValueError:
+        info = {}
+    streams = {s.get("codec_type") for s in info.get("streams", [])}
+    if r.returncode != 0 or not streams:
+        last = (r.stderr or "").strip().splitlines()[-1:] or ["no streams"]
+        return f"can't be read ({last[0].split(': ')[-1][:80]})"
+    if "video" not in streams:
+        return "no video stream"
+    if "audio" not in streams:
+        return "no audio stream"
+    try:
+        seconds = float((info.get("format") or {}).get("duration") or 0) or (duration_ms or 0) / 1000
+    except ValueError:
+        seconds = (duration_ms or 0) / 1000
+    if (typical_ms and season not in (0, None) and typical_ms >= BROKEN_MIN_TYPICAL * 60000
+            and seconds * 1000 < BROKEN_SHORT * typical_ms):
+        return f"only {seconds / 60:.1f} min, the show's episodes are {typical_ms / 60000:.0f}"
+    if seconds > 10:
+        try:
+            d = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{seconds * 0.95:.1f}", "-i", path,
+                                "-t", "2", "-map", "0:v:0", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if d.returncode != 0 or _DAMAGED.search(d.stderr or ""):
+            return "damaged near the end"
+    return None
+
+
+def _integrity(video, part, row, typical_ms):
+    """(reason or None, value to keep): checked once per file, kept with the result."""
+    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    kept = getattr(row, "integrity", None) if same_file else None
+    if kept:
+        return (None if kept == "ok" else kept), kept
+    reason = broken_reason(part.file, getattr(video, "duration", None), typical_ms,
+                           getattr(video, "parentIndex", None))
+    if reason is None and not (part.file and os.path.exists(part.file)):
+        return None, None  # not checked: try again next time
+    return reason, reason or "ok"
+
+
 def _detect_untagged(video, part, row, report):
     """({audio key: code or None}, the value to keep for this file, or None).
 
@@ -738,7 +816,7 @@ def _detect_untagged(video, part, row, report):
 
 
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
-                original=None, sources=None):
+                original=None, sources=None, typical_ms=None):
     part_id = str(part.id)
     replaced = row is not None and (row.size != part.size or row.file_path != part.file)
     if replaced:
@@ -749,6 +827,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         if not dry_run:
             with session_scope() as s:
                 s.query(AuditSelection).filter(AuditSelection.part_id == part_id).delete()
+    broken, integrity = _integrity(video, part, row, typical_ms)
+    if broken:
+        _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
+                       broken, integrity)
+        return
     detected, audio_detected = _detect_untagged(video, part, row, report)
     heard = sorted({c for c in detected.values() if c})
     if heard:
@@ -860,6 +943,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.original_language = original if uses_original(rule) else None
         rec.subtitle_lines = subtitle_lines
         rec.audio_detected = audio_detected
+        rec.integrity = integrity
         rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
                        if signals else None)
         src = source or {}
@@ -870,6 +954,40 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.source_episodes = json.dumps(src["episodes"]) if src.get("episodes") else None
         rec.release_name = src.get("release_name")
         rec.release_group = src.get("release_group")
+        rec.release_languages = src.get("languages")
+
+
+def _record_broken(video, part, rule, title, row, now, dry_run, report, sources, reason,
+                   integrity):
+    """A broken file: reported, its source looked up for a fix, no tracks set."""
+    source = None
+    if sources is not None:
+        try:
+            source = sources.of(part.file)
+        except Exception as e:
+            report.errors.append(f"{title}: release source: {e}")
+    report.audited += 1
+    report.statuses["broken"] += 1
+    report.attention.append((title, "broken", reason))
+    if dry_run:
+        return
+    part_id = str(part.id)
+    with session_scope() as s:
+        rec = s.execute(select(AuditFile).where(AuditFile.part_id == part_id)).scalar_one_or_none()
+        if rec is None:
+            rec = AuditFile(part_id=part_id)
+            s.add(rec)
+        src = source or {}
+        rec.rating_key, rec.title = str(video.ratingKey), title
+        rec.file_path, rec.size = part.file, part.size
+        rec.rule_id, rec.rule_updated_at = rule.id, rule.updated_at
+        rec.status, rec.note = "broken", reason
+        rec.audio_stream_id = rec.subtitle_stream_id = None
+        rec.audited_at, rec.integrity, rec.foreign = now, integrity, None
+        rec.source_app, rec.source_title_id = src.get("app"), src.get("title_id")
+        rec.source_title, rec.source_file_id = src.get("title"), src.get("file_id")
+        rec.source_episodes = json.dumps(src["episodes"]) if src.get("episodes") else None
+        rec.release_name, rec.release_group = src.get("release_name"), src.get("release_group")
         rec.release_languages = src.get("languages")
 
 
@@ -905,7 +1023,8 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
     originals = OriginalLanguages(report.errors) if any(uses_original(r) for r in rules) else None
     sources = Sources(report.errors)
     try:
-        for video, rule, title, item in _covered_videos(rules, report):
+        typical = {}
+        for video, rule, title, item in _covered_videos(rules, report, typical):
             try:
                 original = None
                 if originals is not None and uses_original(rule):
@@ -919,7 +1038,8 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                 for listed in work:
                     part = _find_part(video, str(listed.id)) or listed
                     _audit_part(video, part, rule, title, files.get(str(part.id)), selections,
-                                users, now, dry_run, report, original, sources)
+                                users, now, dry_run, report, original, sources,
+                                typical.get(str(video.ratingKey)))
             except Exception as e:
                 log.warning(f"Audit: {title}: {e}")
                 report.errors.append(f"{title}: {e}")
@@ -938,6 +1058,7 @@ STATUS_LABELS = {
     "wrong_audio": "wrong audio",
     "untagged": "can't tell (untagged)",
     "original_unknown": "original language unknown",
+    "broken": "broken file",
 }
 _LIST_LIMIT = 25
 

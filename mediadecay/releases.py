@@ -240,7 +240,7 @@ def unblock(block_id: int):
 
 # --- fixes ---
 
-def queue_fix(audit_file, bad_languages=(), want_languages=()) -> int:
+def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=False) -> int:
     """Queue replacing one file (from its AuditFile row). A replacement must have none
     of `bad_languages` (the other market's) and, when `want_languages` is given (a
     wrong-audio file), one of those or a language the app couldn't tell. Returns the
@@ -258,7 +258,8 @@ def queue_fix(audit_file, bad_languages=(), want_languages=()) -> int:
                          file_path=audit_file.file_path, episodes=audit_file.source_episodes,
                          release_name=audit_file.release_name, group=audit_file.release_group,
                          bad_languages=",".join(sorted(bad_languages)) or None,
-                         want_languages=",".join(sorted(want_languages)) or None, state="queued")
+                         want_languages=",".join(sorted(want_languages)) or None,
+                         delete_anyway=delete_anyway, state="queued")
         s.add(fix)
         s.flush()
         return fix.id
@@ -347,6 +348,17 @@ def _step_arr(fix, now, budget):
     releases = arr.search_releases(app, episode_id=eps[0] if app == "sonarr" and eps else None,
                                    movie_id=int(fix.title_id) if app == "radarr" else None)
     choice = _candidate(releases, fix)
+    if choice is None and getattr(fix, "delete_anyway", False):
+        if any(str(f["id"]) == fix.file_id for f in arr.files(app, int(fix.title_id))):
+            arr.delete_file(app, int(fix.file_id))
+        arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
+        _note(fix.id, "grabbed", "broken file deleted; asked the app to search",
+              attempts=fix.attempts + 1)
+        with session_scope() as s:
+            s.add(ActionLog(media_title=fix.title, action_taken="audit_replace",
+                            details=json.dumps({"app": app, "old": fix.release_name,
+                                                "new": None, "broken": True})))
+        return 1
     if choice is None:
         _note(fix.id, "waiting", "searched, nothing suitable found yet",
               next_try_at=now + RETRY_AFTER, attempts=fix.attempts + 1)
@@ -438,7 +450,7 @@ def wrong_releases() -> list[dict]:
     from mediadecay.models import AuditFile
     with readonly_session() as s:
         rows = s.query(AuditFile).filter(
-            (AuditFile.foreign.isnot(None)) | (AuditFile.status == "wrong_audio")
+            (AuditFile.foreign.isnot(None)) | (AuditFile.status.in_(("wrong_audio", "broken")))
         ).order_by(AuditFile.title).all()
         blocks = s.query(ReleaseBlock).all()
         fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
@@ -450,7 +462,8 @@ def wrong_releases() -> list[dict]:
         info = json.loads(r.foreign) if r.foreign else {}
         f = fix_of.get(r.part_id)
         item = {"part_id": r.part_id, "title": r.title, "release_name": r.release_name,
-                "signals": "; ".join(info.get("signals", [])) or "wrong audio",
+                "signals": ("; ".join(info.get("signals", []))
+                            or (f"broken file: {r.note}" if r.status == "broken" else "wrong audio")),
                 "languages": info.get("languages", []), "app_languages": r.release_languages,
                 "markers": market_markers(r.release_name),
                 "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
@@ -487,6 +500,13 @@ def _want_languages(audit_file):
             rule, audit_file.original_language)])
 
 
+def _rule_setting(audit_file, name):
+    from mediadecay.models import AuditRule
+    with readonly_session() as s:
+        rule = s.get(AuditRule, audit_file.rule_id) if audit_file.rule_id else None
+        return getattr(rule, name, None) if rule is not None else None
+
+
 def fix_entry(entry, parts=None) -> list[int]:
     """Apply a fix to one wrong-releases entry (or only its files in `parts`): block
     the group for the title if there is one, and queue each file's replacement.
@@ -503,7 +523,10 @@ def fix_entry(entry, parts=None) -> list[int]:
             if row is None:
                 continue
             s.expunge(row)
-        if row.foreign:
+        if row.status == "broken":
+            ids.append(queue_fix(row, want_languages=_want_languages(row),
+                                 delete_anyway=_rule_setting(row, "broken_files") == "delete_now"))
+        elif row.foreign:
             ids.append(queue_fix(row, bad_languages=f["languages"]))
         else:
             ids.append(queue_fix(row, want_languages=_want_languages(row)))

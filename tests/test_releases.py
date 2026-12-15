@@ -457,3 +457,36 @@ def test_auto_fixes_are_in_the_nightly_email():
 
     assert any("fixed automatically" in line for line in audit.summary_lines(report))
     assert any("My Hero Academia: ADNSTREAM (30 file(s))" in line for line in audit.summary_lines(report))
+
+
+# --- broken files (phase 3) ---
+
+def test_broken_files_are_listed_per_file(apps, db):
+    _audit_row(db, status="broken", foreign=None, note="only 0.5 min, the show's episodes are 24")
+
+    (entry,) = releases.wrong_releases()
+
+    assert entry["group"] is None and entry["files"][0]["signals"].startswith("broken file: only 0.5 min")
+
+
+@pytest.mark.parametrize("setting,delete", [("replace_first", False), ("delete_now", True)])
+def test_the_rule_decides_whether_a_broken_file_waits_for_a_replacement(apps, db, setting, delete):
+    from mediadecay.models import AuditRule
+    with db.session_scope() as s:
+        r = AuditRule(scope="library", plex_library="Anime", audio_languages="jpn",
+                      subtitle_language="eng", subtitles="always", subtitle_types="full",
+                      broken_files=setting)
+        s.add(r)
+        s.flush()
+        rid = r.id
+    _audit_row(db, status="broken", foreign=None, rule_id=rid, note="damaged near the end")
+    apps.releases = []  # nothing offered
+
+    (entry,) = releases.wrong_releases()
+    releases.fix_entry(entry)
+    releases.run_fixes()
+
+    deleted = ("delete_file", "sonarr", 501) in apps.calls
+    assert deleted is delete
+    assert (("search", "sonarr", (9005,)) in apps.calls) is delete
+    assert not any(c[0] == "profile" for c in apps.calls), "no group block for a broken file"
