@@ -202,6 +202,8 @@ class AuditFile(Base):
     audio_detected: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Phase 3: "ok", or why the file is broken; kept so a file is checked once.
     integrity: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Every audio track listened to (or nothing to listen to): not due for it again.
+    audio_checked: Mapped[bool] = mapped_column(Boolean, default=False)
     # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
     # and where the file came from in the managing app.
     foreign: Mapped[str | None] = mapped_column(Text, nullable=True)

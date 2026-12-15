@@ -97,3 +97,26 @@ def detect(path, stream_index, duration_ms) -> tuple[str | None, float]:
         c, p = results[0] if results else (None, 0.0)
         return (c, p) if c and p >= MIN_CONFIDENCE else (None, 0.0)
     return decide(results)
+
+
+def verify(path, stream_index, duration_ms, tagged: str) -> str | None:
+    """The language on a tagged track: `tagged` when one clip agrees (or can't tell),
+    another language only when three more clips confirm it, else None (not sure)."""
+    tagged = languages.norm_lang(tagged)
+    seconds = (duration_ms or 0) / 1000
+    start = max(0.0, seconds / 2 - CLIP_SECONDS / 2)
+    try:
+        with tempfile.TemporaryDirectory(prefix="mediadecay-speech-") as tmp:
+            wav = os.path.join(tmp, "check.wav")
+            if not _clip(path, stream_index, start, wav):
+                return None
+            heard, p = _listen(wav)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.info(f"Audit: could not listen to {path}: {e}")
+        return None
+    if not heard or p < MIN_CONFIDENCE or heard in languages.original_matches(tagged):
+        return tagged
+    confirmed, _ = detect(path, stream_index, duration_ms)
+    if confirmed and confirmed not in languages.original_matches(tagged):
+        return confirmed
+    return tagged if confirmed else None

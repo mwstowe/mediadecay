@@ -64,3 +64,26 @@ def test_available_needs_the_model(monkeypatch, tmp_path):
     (tmp_path / "model.bin").write_bytes(b"x")
     monkeypatch.setattr(speech, "model_path", lambda: str(tmp_path / "model.bin"))
     assert speech.available() is True
+
+
+@pytest.mark.parametrize("one,confirm,expected", [
+    (("eng", 0.95), None, "eng"),                  # agrees
+    ((None, 0.0), None, "eng"),                    # silent clip: keep the tag
+    (("fra", 0.5), None, "eng"),                   # not sure: keep the tag
+    (("fra", 0.95), ("fra", 0.9), "fra"),          # confirmed other language
+    (("fra", 0.95), ("eng", 0.9), "eng"),          # the closer look agrees with the tag
+    (("fra", 0.95), (None, 0.0), None),            # clips disagree: not sure
+], ids=["agrees", "silent", "unsure", "confirmed", "tag wins", "undecided"])
+def test_verify(db, monkeypatch, one, confirm, expected):
+    monkeypatch.setattr(speech, "_clip", lambda *a: True)
+    monkeypatch.setattr(speech, "_listen", lambda wav: one)
+    monkeypatch.setattr(speech, "detect", lambda *a: confirm)
+
+    assert speech.verify("/x.mkv", 1, 24 * 60000, "eng") == expected
+
+
+def test_verify_counts_cantonese_for_chinese(db, monkeypatch):
+    monkeypatch.setattr(speech, "_clip", lambda *a: True)
+    monkeypatch.setattr(speech, "_listen", lambda wav: ("yue", 0.95))
+
+    assert speech.verify("/x.mkv", 1, 60000, "chi") == "zho"

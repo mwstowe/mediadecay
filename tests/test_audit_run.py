@@ -736,7 +736,7 @@ def test_untagged_audio_heard_as_japanese_is_ok_and_selected(db, engine_mod, fak
     with db.readonly_session() as s:
         row = s.query(AuditFile).one()
         assert row.note == "audio untagged; sounds like jpn"
-        assert row.audio_detected == '{"1": "jpn"}'
+        assert json.loads(row.audio_detected)["tracks"] == {"1": "jpn"}
 
 
 def test_listened_to_once(db, engine_mod, fake, ears):
@@ -1072,3 +1072,92 @@ def test_a_good_file_is_checked_once(db, engine_mod, fake, monkeypatch):
     assert checks == ["/media/1.mkv"]
     with db.readonly_session() as s:
         assert s.query(AuditFile).one().integrity == "ok"
+
+
+# --- tagged audio checked by listening, languages written into files (phase 3) ---
+
+@pytest.fixture
+def writes(monkeypatch):
+    done = []
+
+    def write(path, index, code):
+        done.append((path, index, code))
+        return True
+    monkeypatch.setattr(audit.tagging, "write_language", write)
+    return done
+
+
+def _tagged(lang="eng", pid=1, key=100):
+    a = A(11, lang)
+    a.index = 1
+    return Video(key, "Film", [Part(pid, [a], [S(21, "eng")])])
+
+
+def test_a_tag_whisper_agrees_with_is_left_alone(db, engine_mod, fake, ears, writes, monkeypatch):
+    checked = []
+    monkeypatch.setattr(audit.speech, "verify", lambda path, idx, dur, tag: checked.append(path) or tag)
+    fake({"Anime": [_tagged("jpn")]})
+    _rule(db)
+
+    audit.run_audit()
+    audit.run_audit(full=True)
+
+    assert checked == ["/media/1.mkv"], "listened to once"
+    assert writes == []
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().audio_checked is True
+
+
+def test_a_wrong_tag_is_corrected_in_the_file(db, engine_mod, fake, ears, writes, monkeypatch):
+    monkeypatch.setattr(audit.speech, "verify", lambda path, idx, dur, tag: "jpn")
+    video = _tagged("eng")
+    video.analyze = lambda: setattr(video, "analyzed", True)
+    p = fake({"Anime": [video]})
+    _rule(db)  # Japanese
+
+    report = audit.run_audit()
+
+    assert writes == [("/media/1.mkv", 1, "jpn")]
+    assert getattr(video, "analyzed", False), "Plex re-reads the file"
+    assert report.statuses["ok"] == 1 and ("audio", 11) in {(k, s) for _, _, k, s in p.set}
+    assert report.tags_written == [("Film", "track 1: eng -> jpn")]
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert row.note == "audio tagged eng; sounds like jpn"
+        assert s.query(ActionLog).filter_by(action_taken="audit_tag_fixed").count() == 1
+
+    audit.run_audit(full=True)
+    assert len(writes) == 1, "written once"
+
+
+def test_an_untagged_track_heard_is_written_too(db, engine_mod, fake, ears, writes):
+    fake({"Anime": [_untagged()]})
+    ears.heard[("/media/1.mkv", 1)] = ("jpn", 0.96)
+    _rule(db)
+
+    audit.run_audit()
+
+    assert writes == [("/media/1.mkv", 1, "jpn")]
+
+
+def test_a_dry_run_writes_nothing(db, engine_mod, fake, ears, writes, monkeypatch):
+    monkeypatch.setattr(audit.speech, "verify", lambda path, idx, dur, tag: "jpn")
+    fake({"Anime": [_tagged("eng")]})
+    _rule(db)
+
+    audit.run_audit(dry_run=True)
+
+    assert writes == []
+
+
+def test_tagged_checks_are_limited_per_run(db, engine_mod, fake, ears, monkeypatch):
+    monkeypatch.setattr(audit, "TAG_CHECKS_PER_RUN", 1)
+    checked = []
+    monkeypatch.setattr(audit.speech, "verify", lambda path, idx, dur, tag: checked.append(path) or tag)
+    fake({"Anime": [_tagged("jpn", pid=1, key=100), _tagged("jpn", pid=2, key=200)]})
+    _rule(db)
+
+    audit.run_audit()
+    assert len(checked) == 1
+    audit.run_audit()
+    assert sorted(checked) == ["/media/1.mkv", "/media/2.mkv"], "the rest the next night"

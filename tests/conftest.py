@@ -124,3 +124,10 @@ def _no_real_listening(monkeypatch):
     not installed unless a test says otherwise."""
     from mediadecay import speech
     monkeypatch.setattr(speech, "available", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_tag_writing(monkeypatch):
+    """Never write into media files from a test; tests that check writing set this."""
+    from mediadecay import tagging
+    monkeypatch.setattr(tagging, "write_language", lambda *a, **k: False)

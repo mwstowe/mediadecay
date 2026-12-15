@@ -150,9 +150,12 @@ What the audit does:
   end, or far shorter than the show's other episodes. Fixed like a wrong release (no
   group block); per rule, a broken file is replaced once a replacement is found, or
   deleted and searched for right away. See docs/audit-phase3.md.
+- **Checks tagged audio** (1.7.1), by listening to one clip per track, and writes the
+  language heard into the file when the tag is wrong or missing (mkvpropedit for MKV,
+  an in-place edit for MP4), logged in the action log and the nightly email.
 
-It reads the language tags on each track. Audio without a tag is identified by
-listening to three short clips, if whisper.cpp is installed (see
+It reads the language tags on each track. Audio without a tag, or with a wrong one, is identified
+by listening, if whisper.cpp is installed (see
 docs/audit-phase1.md). It replaces media only through a confirmed Fix on the Audit page. It runs nightly, after
 the removal steps, on files that are new or changed (or whose rule changed). A
 **Full audit** of every covered file is on the Maintenance page, with a preview; it

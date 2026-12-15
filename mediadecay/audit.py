@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
-from mediadecay import speech
+from mediadecay import speech, tagging
 from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
@@ -53,6 +53,8 @@ COUNT_READS_PER_RUN = 200
 COUNT_TIMEOUT = 600  # seconds per file
 # Files whose untagged audio is listened to (speech.detect), per run.
 DETECT_PER_RUN = 100
+# Tagged audio tracks checked by listening (speech.verify), per run.
+TAG_CHECKS_PER_RUN = 600
 
 # --- languages ---------------------------------------------------------------
 
@@ -380,6 +382,8 @@ class AuditReport:
     searches: int = 0
     line_reads: int = 0
     detections: int = 0
+    tag_checks: int = 0
+    tags_written: list = field(default_factory=list)     # (title, changes), this run
     open_problems: int = 0
     users_without_token: list = field(default_factory=list)
     errors: list = field(default_factory=list)
@@ -454,7 +458,7 @@ def _parts(video):
     return [p for media in getattr(video, "media", []) for p in media.parts]
 
 
-def _due(part, rule, row, selections, users, full, now, original=None) -> bool:
+def _due(part, rule, row, selections, users, full, now, original=None, listen=True) -> bool:
     if full or row is None:
         return True
     if uses_original(rule) and getattr(row, "original_language", None) != original:
@@ -463,9 +467,8 @@ def _due(part, rule, row, selections, users, full, now, original=None) -> bool:
         return True
     if row.size != part.size or row.file_path != part.file:
         return True
-    if (row.status == "untagged" and not getattr(row, "audio_detected", None)
-            and speech.available()):
-        return True  # not listened to yet (the per-run limit, or whisper was missing)
+    if listen and not getattr(row, "audio_checked", False) and speech.available():
+        return True  # a track not listened to yet (the per-run limits, or no whisper)
     if (row.status == "subtitles_missing" and rule.fetch_subtitles
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
@@ -780,39 +783,100 @@ def _integrity(video, part, row, typical_ms):
     return reason, reason or "ok"
 
 
-def _detect_untagged(video, part, row, report):
-    """({audio key: code or None}, the value to keep for this file, or None).
+def _load_heard(value) -> tuple[dict, list]:
+    """({audio key: language or None}, keys whose language was written into the file)
+    from a kept value (1.5's plain {key: code} or {"tracks": ..., "written": ...})."""
+    try:
+        data = json.loads(value) if value else {}
+    except ValueError:
+        return {}, []
+    if isinstance(data, dict) and "tracks" in data:
+        return dict(data.get("tracks") or {}), list(data.get("written") or [])
+    return dict(data), []
 
-    Untagged audio tracks are listened to once (speech.detect), at most
-    DETECT_PER_RUN files a run; the answer is kept with the file's audit result and
-    only asked again when the file is replaced."""
+
+def _detect_untagged(video, part, row, report):
+    """({audio key: language heard or None}, the value to keep, every track checked).
+
+    Each audio track is listened to once, kept with the file's audit result and
+    asked again only when the file is replaced: untagged tracks with speech.detect
+    (at most DETECT_PER_RUN files a run), tagged ones with speech.verify (at most
+    TAG_CHECKS_PER_RUN tracks a run). A tagged track keeps its tag unless whisper
+    confirms another language."""
     audio = part.audioStreams()
     if not audio:
-        return {}, "{}"  # nothing to listen to (a broken file): don't come back
-    untagged = [a for a in audio
-                if not _is_commentary(a) and norm_lang(a.languageCode) in _UNTAGGED]
-    if not untagged:
-        return {}, None
+        return {}, json.dumps({"tracks": {}, "written": []}), True  # nothing to listen to
+    tracks = [a for a in audio if not _is_commentary(a)]
     same_file = row is not None and row.size == part.size and row.file_path == part.file
-    if same_file and getattr(row, "audio_detected", None):
-        try:
-            return json.loads(row.audio_detected), row.audio_detected
-        except ValueError:
-            pass
-    if report.detections >= DETECT_PER_RUN or not speech.available():
-        return {}, None
-    report.detections += 1
-    found = {}
-    for a in untagged:
+    found, written = _load_heard(getattr(row, "audio_detected", None) if same_file else None)
+    duration = getattr(video, "duration", None)
+    if speech.available():
+        untagged = [a for a in tracks
+                    if norm_lang(a.languageCode) in _UNTAGGED and _audio_key(a) not in found]
+        if untagged and report.detections < DETECT_PER_RUN:
+            report.detections += 1
+            for a in untagged:
+                index = getattr(a, "index", None)
+                if index is None and len(audio) > 1:
+                    found[_audio_key(a)] = None  # can't tell ffmpeg which track
+                    continue
+                code, confidence = speech.detect(part.file, index, duration)
+                found[_audio_key(a)] = code
+                log.info(f"Audit: {part.file}: audio track {_audio_key(a)} sounds like "
+                         f"{code or 'nothing certain'}" + (f" ({confidence:.2f})" if code else ""))
+        for a in tracks:
+            if norm_lang(a.languageCode) in _UNTAGGED or _audio_key(a) in found:
+                continue
+            if report.tag_checks >= TAG_CHECKS_PER_RUN:
+                break
+            index = getattr(a, "index", None)
+            if index is None and len(audio) > 1:
+                found[_audio_key(a)] = None
+                continue
+            report.tag_checks += 1
+            found[_audio_key(a)] = speech.verify(part.file, index, duration, a.languageCode)
+    complete = all(_audio_key(a) in found for a in tracks)
+    if not found:
+        return {}, None, complete
+    return found, json.dumps({"tracks": found, "written": written}, sort_keys=True), complete
+
+
+def _corrections(part, found) -> list[tuple]:
+    """(track, tag in the file, language heard) where the file should be corrected."""
+    out = []
+    for a in part.audioStreams():
+        heard = found.get(_audio_key(a))
+        tag = norm_lang(a.languageCode)
+        if heard and (tag in _UNTAGGED or heard not in original_matches(tag)):
+            out.append((a, tag, heard))
+    return out
+
+
+def _write_corrections(video, part, title, fixes, keep, dry_run, report):
+    """Write heard languages into the file (once per track); the new value to keep."""
+    if dry_run or not fixes:
+        return keep
+    found, written = _load_heard(keep)
+    changed = []
+    for a, tag, heard in fixes:
+        key = _audio_key(a)
         index = getattr(a, "index", None)
-        if index is None and len(audio) > 1:
-            found[_audio_key(a)] = None  # can't tell ffmpeg which track
+        if key in written or index is None:
             continue
-        code, confidence = speech.detect(part.file, index, getattr(video, "duration", None))
-        found[_audio_key(a)] = code
-        log.info(f"Audit: {part.file}: audio track {_audio_key(a)} sounds like "
-                 f"{code or 'nothing certain'}" + (f" ({confidence:.2f})" if code else ""))
-    return found, json.dumps(found, sort_keys=True)
+        if tagging.write_language(part.file, index, heard):
+            written.append(key)
+            changed.append(f"track {key}: {tag or 'untagged'} -> {heard}")
+    if changed:
+        report.tags_written.append((title, "; ".join(changed)))
+        with session_scope() as s:
+            s.add(ActionLog(media_title=title, plex_rating_key=str(video.ratingKey),
+                            action_taken="audit_tag_fixed",
+                            details=json.dumps({"file": part.file, "changes": changed})))
+        try:
+            video.analyze()  # Plex re-reads the tracks
+        except Exception as e:
+            log.info(f"Audit: Plex didn't re-read {title}: {e}")
+    return json.dumps({"tracks": found, "written": written}, sort_keys=True)
 
 
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
@@ -832,10 +896,12 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
                        broken, integrity)
         return
-    detected, audio_detected = _detect_untagged(video, part, row, report)
-    heard = sorted({c for c in detected.values() if c})
+    detected, audio_detected, audio_checked = _detect_untagged(video, part, row, report)
+    fixes = _corrections(part, detected)
+    audio_detected = _write_corrections(video, part, title, fixes, audio_detected, dry_run, report)
+    heard = sorted({h for _, _, h in fixes})
     if heard:
-        part = _WithDetected(part, detected)
+        part = _WithDetected(part, {_audio_key(a): h for a, _, h in fixes})
     looks_full, subtitle_lines = _looks_full(video, part, rule, row, report)
     plan = plan_part(part, rule, looks_full, original)
 
@@ -861,7 +927,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                 if found:
                     fresh = _find_part(video, part_id) or part
                     if heard and not isinstance(fresh, _WithDetected):
-                        fresh = _WithDetected(fresh, detected)
+                        fresh = _WithDetected(fresh, {_audio_key(a): h for a, _, h in fixes})
                     plan = plan_part(fresh, rule, looks_full, original)
                     if plan.status == "ok":
                         status, note = "subtitles_added", ""
@@ -897,8 +963,9 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                             "stopgap": plan.stopgap,
                             "users": len(set_for)})))
 
-    if heard and not note:
-        note = f"audio untagged; sounds like {', '.join(heard)}"
+    if fixes and not note:
+        note = "; ".join(f"audio {'untagged' if tag in _UNTAGGED else 'tagged ' + tag}; sounds like {h}"
+                         for _, tag, h in fixes)
 
     signals, foreign_langs = foreign_signals(part, rule, original, looks_full)
     source = None
@@ -943,6 +1010,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.original_language = original if uses_original(rule) else None
         rec.subtitle_lines = subtitle_lines
         rec.audio_detected = audio_detected
+        rec.audio_checked = audio_checked
         rec.integrity = integrity
         rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
                        if signals else None)
@@ -984,6 +1052,7 @@ def _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
         rec.status, rec.note = "broken", reason
         rec.audio_stream_id = rec.subtitle_stream_id = None
         rec.audited_at, rec.integrity, rec.foreign = now, integrity, None
+        rec.audio_checked = True
         rec.source_app, rec.source_title_id = src.get("app"), src.get("title_id")
         rec.source_title, rec.source_file_id = src.get("title"), src.get("file_id")
         rec.source_episodes = json.dumps(src["episodes"]) if src.get("episodes") else None
@@ -1031,7 +1100,7 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                     original, _source = originals.lookup(item)
                 work = [p for p in _parts(video)
                         if _due(p, rule, files.get(str(p.id)), selections, users, full, now,
-                                original)]
+                                original, listen=report.tag_checks < TAG_CHECKS_PER_RUN)]
                 if not work:
                     continue
                 video.reload()
@@ -1092,6 +1161,9 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
         lines.append(f"Releases made for another market ({len(report.foreign)}), see the Audit page:")
         lines += _capped(report.foreign, lambda f: f"{f[0]}: {f[1]}" + (f" [{f[2]}]" if f[2] else ""),
                          bullet)
+    if report.tags_written:
+        lines.append(f"Audio languages written into files ({len(report.tags_written)}):")
+        lines += _capped(report.tags_written, lambda w: f"{w[0]}: {w[1]}", bullet)
     if report.auto_fixes:
         lines.append(f"Wrong releases fixed automatically ({len(report.auto_fixes)}), see the Audit page:")
         lines += _capped(report.auto_fixes, lambda f: f"{f[0]}: {f[1]} ({f[2]} file(s))", bullet)

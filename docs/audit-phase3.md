@@ -92,5 +92,14 @@ min), Mr. Osomatsu S01E01 (2.1 min) and S01E09 (unreadable), To Your Eternity S0
 episodes fine. 0.1 s for a broken file, 1-2 s for a good one (the end is decoded); the
 result is kept, so each file is checked once.
 
+Built in 1.7.1: tagged audio is checked (speech.verify: one clip, three more only when
+whisper confidently hears another language; 600 tracks a night), and confirmed
+languages, for mismatched tags and for untagged tracks, are written into the file once
+(mkvpropedit; the in-place mdhd edit for MP4), logged ("audit_tag_fixed", nightly
+email), then Plex is asked to re-read the item. Checked on zou: To Your Eternity
+English and Japanese, My Hero Academia French, SPY x FAMILY Japanese all agree with
+their tags (~3 s a track); the writes were tried on copies (MP4 und -> jpn, MKV jpn -> fre),
+size unchanged, files decode.
+
 Releases: 1.7.0 broken files; 1.7.1 tagged-audio check and tag correction; 1.8.0 text
 in the picture.

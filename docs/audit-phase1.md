@@ -96,9 +96,7 @@ The answer is kept with the file's audit result, so a file is listened to once (
 only when it is replaced), at most 100 files a night; files over the limit wait for the
 next night. The audit then treats the track as that language (a Japanese one is OK
 under a Japanese rule, an English dub is wrong audio) and notes "audio untagged;
-sounds like jpn". The media file itself is not changed (writing the tag is planned as
-a rule option: mkvpropedit for MKV, an in-place edit of the 2-byte `mdhd` language for
-MP4). Config: `audit.whisper_model` (default
+sounds like jpn". Since 1.7.1 the language heard is also written into the file (see audit-phase3.md). Config: `audit.whisper_model` (default
 `/usr/share/whisper.cpp/models/ggml-base.bin`), `audit.whisper_threads` (default 4).
 
 Measured on zou before release: tagged controls came out right (English 0.95, Japanese
