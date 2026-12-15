@@ -248,6 +248,7 @@ class MaintenanceResult:
     orphaned_rules: list = field(default_factory=list)
     incomplete_moves: list = field(default_factory=list)
     audit: object = None  # audit.AuditReport, when the audit ran
+    release_fixes: dict = None  # releases.run_fixes counts by state
 
 
 def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> MaintenanceResult:
@@ -271,6 +272,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
       8. Clean up orphaned rules
       9. If live: refresh the optional "Leaving Soon" poster banner
      10. Audit new and changed files against the audit rules
+     11. Continue confirmed release fixes (audit phase 2)
 
     When dry_run is True, no destructive work (deletions/moves) is performed,
     but evaluation, pending-confirmation processing (report-only), and
@@ -318,6 +320,15 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     except Exception as e:
         log.error(f"Audit failed: {e}")
         result.audit = AuditReport(dry_run=dry_run, errors=[f"Audit failed: {e}"])
+
+    # 11. Carry on with release fixes confirmed on the Audit page (searches, checking
+    # that grabbed replacements were imported). Live runs only.
+    if not dry_run:
+        from mediadecay.releases import run_fixes
+        try:
+            result.release_fixes = run_fixes()
+        except Exception as e:
+            log.error(f"Release fixes failed: {e}")
 
     return result
 

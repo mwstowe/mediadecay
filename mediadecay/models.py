@@ -198,6 +198,17 @@ class AuditFile(Base):
     subtitle_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Languages heard on untagged audio tracks ({"stream index": code or null}).
     audio_detected: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
+    # and where the file came from in the managing app.
+    foreign: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_app: Mapped[str | None] = mapped_column(String, nullable=True)  # sonarr/radarr/medusa
+    source_title_id: Mapped[str | None] = mapped_column(String, nullable=True)  # series/movie id, show slug
+    source_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_file_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_episodes: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list
+    release_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    release_group: Mapped[str | None] = mapped_column(String, nullable=True)
+    release_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # as the app recorded
 
 
 class AuditSelection(Base):
@@ -226,3 +237,47 @@ class OriginalLanguage(Base):
     key: Mapped[str] = mapped_column(String, unique=True)  # tmdb:movie:123 / tmdb:tv:456
     language: Mapped[str | None] = mapped_column(String, nullable=True)  # None: not known
     looked_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ReleaseBlock(Base):
+    """A release group MediaDecay blocked for one title, and what it changed to do it,
+    so unblocking undoes exactly that."""
+    __tablename__ = "release_blocks"
+    __table_args__ = (UniqueConstraint("app", "title_id", "group"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    app: Mapped[str] = mapped_column(String)          # sonarr / radarr / medusa
+    title_id: Mapped[str] = mapped_column(String)     # series/movie id, Medusa show slug
+    title: Mapped[str] = mapped_column(String)
+    group: Mapped[str] = mapped_column(String)
+    profile_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # Sonarr/Radarr release profile
+    tag_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    word: Mapped[str | None] = mapped_column(String, nullable=True)  # Medusa ignored word added
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ReleaseFix(Base):
+    """Replacing one wrong file: blocklist its release, find another, swap it in."""
+    __tablename__ = "release_fixes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    app: Mapped[str] = mapped_column(String)
+    title_id: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    part_id: Mapped[str] = mapped_column(String)
+    file_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    episodes: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: episode ids / slugs
+    release_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    group: Mapped[str | None] = mapped_column(String, nullable=True)
+    bad_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # comma list
+    want_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # comma list
+    # queued -> waiting (nothing found yet) / grabbed / searching (Medusa) -> done; or error
+    state: Mapped[str] = mapped_column(String, default="queued")
+    blocklisted: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_release: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_try_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)

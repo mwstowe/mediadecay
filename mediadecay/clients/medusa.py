@@ -199,3 +199,32 @@ def add_show(tvdb_id: int, location: str, anime: bool = False, show_list: str | 
 def get_wanted_shows() -> list[dict]:
     """Get shows with wanted episodes."""
     return get_all_shows()
+
+
+# --- audit phase 2: release fixes ---
+
+def get_episodes(show_slug: str) -> list[dict]:
+    url, headers, verify = _base()
+    r = _request_with_retry(requests.get, f"{url}/api/v2/series/{show_slug}/episodes",
+                            headers=headers, verify=verify, params={"limit": 1000})
+    _ok(r)
+    return r.json()
+
+
+def set_ignored_words(show_slug: str, words: list[str]):
+    """Replace one show's own ignored words (release.ignoredWords), not the global list."""
+    url, headers, verify = _base()
+    r = requests.patch(f"{url}/api/v2/series/{show_slug}", headers=headers, verify=verify,
+                       json={"config": {"release": {"ignoredWords": list(words)}}},
+                       timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+
+
+def failed_search(show_slug: str, episode_slugs: list[str]):
+    """Medusa's failed search: records each episode's current release as failed (so it
+    isn't snatched again) and searches for another."""
+    url, headers, verify = _base()
+    r = requests.post(f"{url}/api/v2/search/failed", headers=headers, verify=verify,
+                      json={"showSlug": show_slug, "episodes": list(episode_slugs)},
+                      timeout=DEFAULT_TIMEOUT)
+    _ok(r)

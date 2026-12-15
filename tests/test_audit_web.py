@@ -240,3 +240,101 @@ def test_audit_log_entries_read_plainly(db, client):
 
     assert "Audit: tracks selected" in page and "audio jpn · eng subtitles on · 3 users" in page
     assert "Audit: subtitles added" in page and "eng subtitles" in page
+
+
+# --- wrong releases (phase 2) ---
+
+def _wrong_mha(db):
+    with db.session_scope() as s:
+        for pid, ep in (("1", "S01E05"), ("2", "S01E06")):
+            s.add(AuditFile(part_id=pid, rating_key=pid, title=f"My Hero Academia - {ep}", status="ok",
+                            file_path=f"/tv/MHA/{ep}.mkv", size=1, source_app="sonarr",
+                            source_title_id="99", source_title="My Hero Academia",
+                            source_file_id=f"50{pid}", source_episodes=json.dumps([9000 + int(pid)]),
+                            release_name=f"My.Hero.Academia.{ep}.1080p.ADN.WEB-DL-ADNSTREAM",
+                            release_group="ADNSTREAM", release_languages="French, Japanese",
+                            foreign=json.dumps({"signals": ["audio fra", "forced subtitles fra"],
+                                                "languages": ["fra"]})))
+
+
+@pytest.fixture
+def fixer(monkeypatch):
+    from mediadecay import releases
+    calls = []
+    monkeypatch.setattr(releases, "group_counts", lambda app, tid: {"adnstream": 2, "kitsune": 40})
+    monkeypatch.setattr(releases, "block", lambda *a: calls.append(("block",) + a))
+    monkeypatch.setattr(releases, "run_fixes", lambda **kw: calls.append(("run", tuple(kw.get("only") or ()))))
+    import threading
+
+    class Now:
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(threading, "Thread", Now)
+    return calls
+
+
+def test_wrong_releases_are_listed(db, client):
+    _wrong_mha(db)
+
+    page = client.get("/audit").get_data(as_text=True)
+
+    assert "Wrong releases" in page and "ADNSTREAM" in page and "Fix…" in page
+    assert "audio fra; forced subtitles fra" in page and "name: ADN" in page
+
+
+def test_the_fix_page_changes_nothing(db, client, fixer):
+    _wrong_mha(db)
+
+    page = client.get("/audit/releases/fix?app=sonarr&title=99&group=ADNSTREAM").get_data(as_text=True)
+
+    assert "MediaDecay: block ADNSTREAM" in page and "md-block-adnstream" in page
+    assert "Other files from ADNSTREAM in My Hero Academia: 0" in page
+    assert "Only then" in page and 'name="search_now" checked' in page
+    assert fixer == [], "nothing happens until confirmed"
+    from mediadecay.models import ReleaseFix
+    with db.readonly_session() as s:
+        assert s.query(ReleaseFix).count() == 0
+
+
+def test_confirming_blocks_queues_and_searches(db, client, fixer):
+    _wrong_mha(db)
+
+    r = _post(client, "/audit/releases/fix", app="sonarr", title="99", group="ADNSTREAM",
+              search_now="on")
+
+    assert r.status_code in (302, 303)
+    assert fixer[0] == ("block", "sonarr", "99", "My Hero Academia", "ADNSTREAM")
+    from mediadecay.models import ReleaseFix
+    with db.readonly_session() as s:
+        fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
+        assert [f.bad_languages for f in fixes] == ["fra", "fra"]
+        ids = tuple(f.id for f in fixes)
+    assert fixer[1] == ("run", ids)
+
+
+def test_confirming_without_search_now_leaves_it_for_the_night(db, client, fixer):
+    _wrong_mha(db)
+
+    _post(client, "/audit/releases/fix", app="sonarr", title="99", group="ADNSTREAM")
+
+    assert [c[0] for c in fixer] == ["block"]
+
+
+def test_fixing_one_wrong_audio_file(db, client, fixer):
+    _post(client, "/audit/rules/new", **GOOD)  # Japanese
+    rid = _rules(db)[0].id
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="7", rating_key="7", title="Dub - S01E01", status="wrong_audio",
+                        rule_id=rid, file_path="/tv/Dub/1.mkv", size=1, source_app="sonarr",
+                        source_title_id="12", source_title="Dub", source_file_id="70",
+                        source_episodes="[12001]", release_group="GRP"))
+
+    _post(client, "/audit/releases/fix", part="7", search_now="on")
+
+    assert not any(c[0] == "block" for c in fixer), "no group block for a single file"
+    from mediadecay.models import ReleaseFix
+    with db.readonly_session() as s:
+        assert s.query(ReleaseFix).one().want_languages == "jpn"

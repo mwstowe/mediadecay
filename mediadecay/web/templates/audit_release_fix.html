@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Fix wrong release — MediaDecay{% endblock %}
+{% block content %}
+<h1>Fix: {{ e.title }}</h1>
+<p><a href="{{ url_for('audit_page') }}#releases">← Audit</a></p>
+<p style="max-width:60rem;">Nothing changes in {{ e.app | capitalize }} until you confirm below. Every change is written to the action log,
+and a block can be removed from the Audit page later.</p>
+
+<form method="post" style="max-width:60rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="app" value="{{ e.app }}">
+  <input type="hidden" name="title" value="{{ e.title_id }}">
+  <input type="hidden" name="group" value="{{ e.group or '' }}">
+  <input type="hidden" name="part" value="{{ e.part_id or '' }}">
+
+  {% if e.group %}
+  <h3>1. Block {{ e.group }} for {{ e.title }} only</h3>
+  {% if e.block %}
+  <p>Already blocked (since {{ e.block.created_at.strftime('%Y-%m-%d') }}).</p>
+  {% elif e.app == "medusa" %}
+  <p>Add <code>{{ e.group | lower }}</code> to <strong>{{ e.title }}</strong>'s own ignored words in Medusa
+  (not the global list, so other shows can still get releases from {{ e.group }}).</p>
+  {% else %}
+  <p>In {{ e.app | capitalize }}: a release profile <strong>{{ profile }}</strong> rejecting release names that match
+  <code>{{ term }}</code>, limited to titles with the tag <code>{{ tag }}</code>, and that tag added to
+  <strong>{{ e.title }}</strong>. Other titles are not affected.</p>
+  {% endif %}
+  {% if others is not none %}
+  <p style="color:#aaa;">Other files from {{ e.group }} in {{ e.title }}: {{ others }}{% if others %} (they stay; only new
+  releases from {{ e.group }} are rejected for this title){% endif %}.</p>
+  {% endif %}
+  {% endif %}
+
+  <h3>{{ "2" if e.group else "1" }}. Never fetch these releases again</h3>
+  <p>{% if e.app == "medusa" %}Each episode's current release is marked failed in Medusa (its failed-download handling),
+  so it isn't snatched again.{% else %}Each file's download is marked failed in {{ e.app | capitalize }}, which blocklists
+  that exact release. A file imported by hand has no download record; it is listed as such.{% endif %}</p>
+
+  <h3>{{ "3" if e.group else "2" }}. Replace the files</h3>
+  <p>{% if e.app == "medusa" %}Medusa searches for another release of each episode and replaces the file.
+  {% else %}For each file, {{ e.app | capitalize }} is asked for releases; the best one it accepts that isn't blocked or
+  blocklisted and has none of the wrong languages is chosen. <strong>Only then</strong> is the file deleted and that release
+  grabbed. If none is found, the file stays and the search is repeated every 7 days.{% endif %}</p>
+
+  <table>
+    <tr><th>File</th><th>Release</th><th>Why</th><th>Fix so far</th></tr>
+    {% for f in e.files %}
+    <tr>
+      <td>{{ f.title }}</td>
+      <td style="font-size:0.8rem;">{{ f.release_name or "(not recorded)" }}</td>
+      <td style="font-size:0.85rem;">{{ f.signals }}</td>
+      <td style="font-size:0.85rem;">{{ f.fix_state or "" }}{% if f.fix and f.fix.note %}: {{ f.fix.note }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  <p><label><input type="checkbox" name="search_now" checked> Search for replacements now
+  (otherwise at the next maintenance run)</label></p>
+  <button type="submit" class="btn btn-danger">Confirm the fix</button>
+  <a href="{{ url_for('audit_page') }}#releases" class="btn">Cancel</a>
+</form>
+{% endblock %}

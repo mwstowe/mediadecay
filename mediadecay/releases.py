@@ -1,0 +1,475 @@
+"""Audit phase 2: wrong releases: where they came from, blocking their source for a
+title, and replacing them. See docs/audit-phase2.md.
+
+Nothing here changes an app until a fix has been confirmed on the Audit page:
+`block` and `queue_fix` are only called from that confirmation, and `run_fixes` only
+works on fixes queued that way.
+"""
+import json
+import logging
+import os
+import re
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+
+from mediadecay import languages
+from mediadecay.clients import arr, medusa
+from mediadecay.db import readonly_session, session_scope
+from mediadecay.models import ActionLog, ReleaseBlock, ReleaseFix
+
+log = logging.getLogger(__name__)
+
+RETRY_AFTER = timedelta(days=7)       # nothing found: look again
+GRAB_PATIENCE = timedelta(days=3)     # grabbed but not imported: search again
+PROFILE_PREFIX = "MediaDecay: block "
+TAG_PREFIX = "md-block-"
+# Rejections an interactive search gives every same-quality release while the old file
+# is still there; they don't apply once it is deleted.
+_UPGRADE_REJECTIONS = ("upgrade", "cutoff", "existing file", "on disk", "equal or higher")
+MARKERS = re.compile(r"(?<![a-z])(adn|vostfr|vff|vfq|vfi|truefrench|french|subfrench|"
+                     r"german|ger|ita|spa|castellano|latino|dublado|legendado)(?![a-z])", re.I)
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def market_markers(release_name) -> list[str]:
+    """Market words in a release name (ADN, VOSTFR, FRENCH, ...), for showing as evidence."""
+    return sorted({m.group(1).upper() for m in MARKERS.finditer(release_name or "")})
+
+
+def _same(a, b) -> bool:
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except (TypeError, ValueError):
+        return False
+
+
+# --- where a file came from ---
+
+class Sources:
+    """Finds the managing app's record of a file, during one audit run. App lists are
+    fetched once, a title's files once; problems go to `errors` (once per app)."""
+
+    def __init__(self, errors=None):
+        self.errors = errors if errors is not None else []
+        self._lists = {}
+        self._files = {}
+
+    def _list(self, app):
+        if app not in self._lists:
+            try:
+                self._lists[app] = (medusa.get_all_shows() if app == "medusa"
+                                    else arr.titles(app))
+            except Exception as e:
+                self._lists[app] = []
+                from mediadecay.config import get_config
+                if (get_config().get(app) or {}).get("url"):
+                    self.errors.append(f"Release source: could not read {app}: {e}")
+        return self._lists[app]
+
+    def _title_files(self, app, title_id):
+        key = (app, title_id)
+        if key not in self._files:
+            try:
+                if app == "medusa":
+                    self._files[key] = medusa.get_episodes(title_id)
+                else:
+                    found = arr.files(app, int(title_id))
+                    eps = arr.episodes(int(title_id)) if app == "sonarr" else []
+                    for f in found:
+                        f["_episodes"] = [e["id"] for e in eps if e.get("episodeFileId") == f["id"]]
+                    self._files[key] = found
+            except Exception as e:
+                self._files[key] = []
+                self.errors.append(f"Release source: {app} files of {title_id}: {e}")
+        return self._files[key]
+
+    def of(self, path) -> dict | None:
+        """{app, title_id, title, file_id, episodes, release_name, release_group,
+        languages} for the file at `path`, or None."""
+        from mediadecay.engine import _path_under
+        if not path:
+            return None
+        for show in self._list("medusa"):
+            loc = (show.get("config") or {}).get("location")
+            if loc and _path_under(path, loc):
+                slug = (show.get("id") or {}).get("slug")
+                for e in self._title_files("medusa", slug):
+                    if _same((e.get("file") or {}).get("location"), path):
+                        rel = e.get("release") or {}
+                        return {"app": "medusa", "title_id": slug, "title": show.get("title"),
+                                "file_id": e.get("slug"), "episodes": [e.get("slug")],
+                                "release_name": rel.get("name") or None,
+                                "release_group": rel.get("group") or None, "languages": None}
+        for s in self._list("sonarr"):
+            if s.get("path") and _path_under(path, s["path"]):
+                for f in self._title_files("sonarr", s["id"]):
+                    if _same(f.get("path"), path):
+                        return self._arr_source("sonarr", s, f, f.get("_episodes", []))
+        for m in self._list("radarr"):
+            f = m.get("movieFile") or {}
+            if f.get("path") and _same(f["path"], path):
+                return self._arr_source("radarr", m, f, [m["id"]])
+        return None
+
+    @staticmethod
+    def _arr_source(app, title, f, episodes):
+        langs = [lang.get("name") for lang in f.get("languages") or [] if lang.get("name")]
+        return {"app": app, "title_id": str(title["id"]), "title": title.get("title"),
+                "file_id": str(f["id"]), "episodes": episodes,
+                "release_name": f.get("sceneName") or None,
+                "release_group": f.get("releaseGroup") or None,
+                "languages": ", ".join(langs) or None}
+
+
+def group_counts(app, title_id) -> dict:
+    """{group (lower case): files} for one title, from the app."""
+    counts = {}
+    try:
+        if app == "medusa":
+            for e in medusa.get_episodes(title_id):
+                g = ((e.get("release") or {}).get("group") or "").lower()
+                if g and (e.get("file") or {}).get("location"):
+                    counts[g] = counts.get(g, 0) + 1
+        else:
+            for f in arr.files(app, int(title_id)):
+                g = (f.get("releaseGroup") or "").lower()
+                if g:
+                    counts[g] = counts.get(g, 0) + 1
+    except Exception as e:
+        log.warning(f"Release groups of {app} {title_id}: {e}")
+    return counts
+
+
+# --- blocking a group for one title ---
+
+def block_term(group: str) -> str:
+    """The release-profile term for a group: its name as the group part of a release
+    name ("...-GROUP" at the end, or "[GROUP]"), case-insensitive."""
+    g = re.escape(group)
+    return f"/(-{g}$|-{g}[ .\\[]|\\[{g}\\])/i"
+
+
+def _tag_label(group: str) -> str:
+    return TAG_PREFIX + re.sub(r"[^a-z0-9]+", "-", group.lower()).strip("-")
+
+
+def block(app, title_id, title, group) -> ReleaseBlock:
+    """Block `group` for one title in its app. Idempotent; returns the record."""
+    with readonly_session() as s:
+        existing = s.execute(select(ReleaseBlock).where(
+            ReleaseBlock.app == app, ReleaseBlock.title_id == str(title_id),
+            ReleaseBlock.group == group)).scalar_one_or_none()
+        if existing is not None:
+            s.expunge(existing)
+            return existing
+    profile_id = tag_id = word = None
+    if app == "medusa":
+        show = next((x for x in medusa.get_all_shows()
+                     if (x.get("id") or {}).get("slug") == title_id), None)
+        if show is None:
+            raise RuntimeError(f"Medusa has no show {title_id}")
+        words = list(((show.get("config") or {}).get("release") or {}).get("ignoredWords") or [])
+        word = group.lower()
+        if word not in [w.lower() for w in words]:
+            medusa.set_ignored_words(title_id, words + [word])
+            medusa.invalidate_cache()
+        else:
+            word = None  # it was there already: not ours to remove later
+    else:
+        tag_id = arr.ensure_tag(app, _tag_label(group))
+        name = PROFILE_PREFIX + group
+        profile = next((p for p in arr.release_profiles(app) if p.get("name") == name), None)
+        if profile is None:
+            profile = arr.save_release_profile(app, {
+                "name": name, "enabled": True, "required": [], "ignored": [block_term(group)],
+                "indexerId": 0, "tags": [tag_id]})
+        elif tag_id not in profile.get("tags", []):
+            profile["tags"] = profile.get("tags", []) + [tag_id]
+            profile = arr.save_release_profile(app, profile)
+        profile_id = profile["id"]
+        arr.tag_titles(app, [int(title_id)], tag_id, add=True)
+    with session_scope() as s:
+        rec = ReleaseBlock(app=app, title_id=str(title_id), title=title, group=group,
+                           profile_id=profile_id, tag_id=tag_id, word=word)
+        s.add(rec)
+        s.add(ActionLog(media_title=title, action_taken="audit_block",
+                        details=json.dumps({"app": app, "group": group})))
+        s.flush()
+        s.expunge(rec)
+    return rec
+
+
+def unblock(block_id: int):
+    """Undo one block: only what MediaDecay added."""
+    with readonly_session() as s:
+        rec = s.get(ReleaseBlock, block_id)
+        if rec is None:
+            return
+        s.expunge(rec)
+    if rec.app == "medusa":
+        if rec.word:
+            show = next((x for x in medusa.get_all_shows()
+                         if (x.get("id") or {}).get("slug") == rec.title_id), None)
+            if show is not None:
+                words = ((show.get("config") or {}).get("release") or {}).get("ignoredWords") or []
+                medusa.set_ignored_words(rec.title_id, [w for w in words if w.lower() != rec.word])
+                medusa.invalidate_cache()
+    else:
+        if rec.tag_id:
+            arr.tag_titles(rec.app, [int(rec.title_id)], rec.tag_id, add=False)
+        with readonly_session() as s:
+            others = s.query(ReleaseBlock).filter(ReleaseBlock.app == rec.app,
+                                                  ReleaseBlock.group == rec.group,
+                                                  ReleaseBlock.id != rec.id).count()
+        if not others:  # the last title blocking this group: remove the profile and tag
+            if rec.profile_id:
+                arr.delete_release_profile(rec.app, rec.profile_id)
+            if rec.tag_id:
+                arr.delete_tag(rec.app, rec.tag_id)
+    with session_scope() as s:
+        row = s.get(ReleaseBlock, block_id)
+        if row is not None:
+            s.delete(row)
+        s.add(ActionLog(media_title=rec.title, action_taken="audit_unblock",
+                        details=json.dumps({"app": rec.app, "group": rec.group})))
+
+
+# --- fixes ---
+
+def queue_fix(audit_file, bad_languages=(), want_languages=()) -> int:
+    """Queue replacing one file (from its AuditFile row). A replacement must have none
+    of `bad_languages` (the other market's) and, when `want_languages` is given (a
+    wrong-audio file), one of those or a language the app couldn't tell. Returns the
+    fix id."""
+    with session_scope() as s:
+        existing = s.execute(select(ReleaseFix).where(
+            ReleaseFix.part_id == audit_file.part_id,
+            ReleaseFix.state.in_(("queued", "waiting", "grabbed", "searching")))
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing.id
+        fix = ReleaseFix(app=audit_file.source_app, title_id=audit_file.source_title_id,
+                         title=audit_file.source_title or audit_file.title,
+                         part_id=audit_file.part_id, file_id=audit_file.source_file_id,
+                         file_path=audit_file.file_path, episodes=audit_file.source_episodes,
+                         release_name=audit_file.release_name, group=audit_file.release_group,
+                         bad_languages=",".join(sorted(bad_languages)) or None,
+                         want_languages=",".join(sorted(want_languages)) or None, state="queued")
+        s.add(fix)
+        s.flush()
+        return fix.id
+
+
+def _grab_record(app, fix) -> int | None:
+    """The app's "grabbed" history record of the release this file came from."""
+    eps = json.loads(fix.episodes or "[]")
+    records = arr.history(app, int(fix.title_id), eps[0] if eps and app == "sonarr" else None)
+    download_id = None
+    for h in records:
+        data = h.get("data") or {}
+        if h.get("eventType") == "downloadFolderImported" and (
+                _same(data.get("importedPath"), fix.file_path)
+                or (fix.release_name and h.get("sourceTitle") == fix.release_name)):
+            download_id = h.get("downloadId")
+            break
+    if not download_id and fix.release_name:
+        download_id = next((h.get("downloadId") for h in records
+                            if h.get("eventType") == "grabbed"
+                            and h.get("sourceTitle") == fix.release_name), None)
+    if not download_id:
+        return None
+    return next((h["id"] for h in records
+                 if h.get("eventType") == "grabbed" and h.get("downloadId") == download_id), None)
+
+
+def _candidate(releases, fix):
+    """The best release the app offers that the block, the blocklist and the bad
+    languages leave in. The app's order is its own ranking."""
+    bad = set((fix.bad_languages or "").split(",")) - {""}
+    want = set((getattr(fix, "want_languages", None) or "").split(",")) - {""}
+    blocked = (fix.group or "").lower()
+    for r in releases:
+        rejections = [x.lower() for x in r.get("rejections") or []]
+        if any(not any(u in x for u in _UPGRADE_REJECTIONS) for x in rejections):
+            continue
+        if blocked and (r.get("releaseGroup") or "").lower() == blocked:
+            continue
+        if fix.release_name and r.get("title") == fix.release_name:
+            continue
+        codes = {languages.from_name(x.get("name")) for x in r.get("languages") or []}
+        codes.discard(None)  # Unknown / Original: the app couldn't tell, so no objection
+        if codes & bad:
+            continue
+        if want and codes and not codes & want:
+            continue
+        return r
+    return None
+
+
+def _note(fix_id, state=None, note=None, **fields):
+    with session_scope() as s:
+        fix = s.get(ReleaseFix, fix_id)
+        if state:
+            fix.state = state
+        if note is not None:
+            fix.note = note
+        for k, v in fields.items():
+            setattr(fix, k, v)
+
+
+def _step_arr(fix, now, budget):
+    app = fix.app
+    eps = json.loads(fix.episodes or "[]")
+    if fix.state == "grabbed":
+        if _replaced(app, fix, eps):
+            _note(fix.id, "done", "replaced")
+            return 0
+        if fix.updated_at and now - fix.updated_at > GRAB_PATIENCE and budget > 0:
+            arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
+            _note(fix.id, note="grabbed release not imported; searched again",
+                  attempts=fix.attempts + 1)
+            return 1
+        return 0
+    if budget <= 0:
+        return 0
+    if not fix.blocklisted:
+        record = _grab_record(app, fix)
+        if record is not None:
+            arr.mark_failed(app, record)
+            _note(fix.id, blocklisted=True, note="release blocklisted")
+        else:
+            _note(fix.id, blocklisted=True,
+                  note="no download record, so the release isn't blocklisted; the title block still applies")
+    releases = arr.search_releases(app, episode_id=eps[0] if app == "sonarr" and eps else None,
+                                   movie_id=int(fix.title_id) if app == "radarr" else None)
+    choice = _candidate(releases, fix)
+    if choice is None:
+        _note(fix.id, "waiting", "searched, nothing suitable found yet",
+              next_try_at=now + RETRY_AFTER, attempts=fix.attempts + 1)
+        return 1
+    still_there = any(str(f["id"]) == fix.file_id for f in arr.files(app, int(fix.title_id)))
+    if not still_there:
+        _note(fix.id, "done", "the file was already replaced")
+        return 1
+    arr.delete_file(app, int(fix.file_id))
+    try:
+        arr.grab(app, choice["guid"], choice["indexerId"])
+        note = "grabbed"
+    except Exception as e:  # the old file is gone: let the app find something itself
+        arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
+        note = f"grab failed ({e}); asked the app to search"
+    _note(fix.id, "grabbed", note, new_release=choice.get("title"), attempts=fix.attempts + 1)
+    with session_scope() as s:
+        s.add(ActionLog(media_title=fix.title, action_taken="audit_replace",
+                        details=json.dumps({"app": app, "old": fix.release_name,
+                                            "new": choice.get("title")})))
+    return 1
+
+
+def _replaced(app, fix, eps) -> bool:
+    """A file other than the old one is in place for the episode (movie)."""
+    if app == "sonarr":
+        for e in arr.episodes(int(fix.title_id)):
+            if e.get("id") in eps:
+                return bool(e.get("hasFile")) and str(e.get("episodeFileId")) != fix.file_id
+        return False
+    return any(str(f["id"]) != fix.file_id for f in arr.files(app, int(fix.title_id)))
+
+
+def _step_medusa(fix, now, budget):
+    eps = json.loads(fix.episodes or "[]")
+    if fix.state == "searching":
+        current = next((e for e in medusa.get_episodes(fix.title_id) if e.get("slug") in eps), None)
+        name = ((current or {}).get("release") or {}).get("name")
+        if name and name != fix.release_name and (current.get("file") or {}).get("location"):
+            _note(fix.id, "done", "replaced", new_release=name)
+            return 0
+        if (fix.updated_at and now - fix.updated_at < RETRY_AFTER) or budget <= 0:
+            return 0
+    if budget <= 0:
+        return 0
+    medusa.failed_search(fix.title_id, eps)
+    _note(fix.id, "searching", "release marked failed; Medusa is searching",
+          blocklisted=True, attempts=fix.attempts + 1)
+    with session_scope() as s:
+        s.add(ActionLog(media_title=fix.title, action_taken="audit_replace",
+                        details=json.dumps({"app": "medusa", "old": fix.release_name})))
+    return 1
+
+
+def run_fixes(limit: int = 200, only: list[int] | None = None) -> dict:
+    """Work through queued fixes: at most `limit` searches. Returns counts by state."""
+    now = _utcnow_naive()
+    with readonly_session() as s:
+        q = s.query(ReleaseFix).filter(ReleaseFix.state.in_(("queued", "waiting", "grabbed",
+                                                             "searching")))
+        if only:
+            q = q.filter(ReleaseFix.id.in_(only))
+        fixes = q.order_by(ReleaseFix.id).all()
+        s.expunge_all()
+    budget = limit
+    for fix in fixes:
+        if fix.state == "waiting" and fix.next_try_at and fix.next_try_at > now:
+            continue
+        try:
+            step = _step_medusa if fix.app == "medusa" else _step_arr
+            budget -= step(fix, now, budget)
+        except Exception as e:
+            log.warning(f"Release fix {fix.id} ({fix.title}): {e}")
+            _note(fix.id, note=f"error: {e}", next_try_at=now + timedelta(days=1),
+                  state="waiting" if fix.state == "queued" else fix.state)
+    with readonly_session() as s:
+        return dict(s.query(ReleaseFix.state, func.count()).group_by(ReleaseFix.state).all())
+
+
+# --- the Audit page ---
+
+FIX_STATES = {"queued": "queued", "waiting": "nothing found yet", "grabbed": "replacement grabbed",
+              "searching": "Medusa is searching", "done": "replaced", "error": "error"}
+
+
+def wrong_releases() -> list[dict]:
+    """Files needing a new release, grouped: one entry per (title, group) for
+    foreign-market files from a known group, one per file otherwise."""
+    from mediadecay.models import AuditFile
+    with readonly_session() as s:
+        rows = s.query(AuditFile).filter(
+            (AuditFile.foreign.isnot(None)) | (AuditFile.status == "wrong_audio")
+        ).order_by(AuditFile.title).all()
+        blocks = s.query(ReleaseBlock).all()
+        fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
+        s.expunge_all()
+    blocked = {(b.app, b.title_id, b.group.lower()): b for b in blocks}
+    fix_of = {f.part_id: f for f in fixes}  # the latest per file
+    entries, by_key = [], {}
+    for r in rows:
+        info = json.loads(r.foreign) if r.foreign else {}
+        f = fix_of.get(r.part_id)
+        item = {"part_id": r.part_id, "title": r.title, "release_name": r.release_name,
+                "signals": "; ".join(info.get("signals", [])) or "wrong audio",
+                "languages": info.get("languages", []), "app_languages": r.release_languages,
+                "markers": market_markers(r.release_name),
+                "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
+        group = r.release_group if (r.foreign and r.release_group) else None
+        key = (r.source_app, r.source_title_id, group.lower() if group else None,
+               None if group else r.part_id)
+        if key not in by_key:
+            by_key[key] = {"app": r.source_app, "title_id": r.source_title_id,
+                           "title": r.source_title or r.title, "group": group,
+                           "part_id": None if group else r.part_id, "files": [],
+                           "block": blocked.get((r.source_app, r.source_title_id,
+                                                 group.lower())) if group else None}
+            entries.append(by_key[key])
+        by_key[key]["files"].append(item)
+    return entries
+
+
+def blocks() -> list:
+    with readonly_session() as s:
+        rows = s.query(ReleaseBlock).order_by(ReleaseBlock.title).all()
+        s.expunge_all()
+    return rows

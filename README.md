@@ -139,10 +139,17 @@ What the audit does:
   allows it: at most once a week per file and 50 searches a night.
 - **Reports** wrong audio, subtitles still missing, and untagged tracks on the
   Audit page and in the nightly email.
+- **Finds wrong releases** (1.6.0): files made for another market (foreign audio
+  first, a foreign dub with its own forced subtitles, or only foreign subtitles) and
+  wrong-audio files, with the group and release name from Sonarr, Radarr or Medusa.
+  **Fix**, after a confirmation page, blocks the group for that title only (a
+  tag-limited release profile, or the Medusa show's ignored words), blocklists the
+  exact release, and replaces the file: it is deleted only once a suitable
+  replacement has been found. See docs/audit-phase2.md.
 
 It reads the language tags on each track. Audio without a tag is identified by
 listening to three short clips, if whisper.cpp is installed (see
-docs/audit-phase1.md). It never changes, deletes or re-downloads media. It runs nightly, after
+docs/audit-phase1.md). It replaces media only through a confirmed Fix on the Audit page. It runs nightly, after
 the removal steps, on files that are new or changed (or whose rule changed). A
 **Full audit** of every covered file is on the Maintenance page, with a preview; it
 never resets tracks already set for a user. Users' tokens come from your Plex

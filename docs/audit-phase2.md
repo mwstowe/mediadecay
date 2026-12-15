@@ -1,6 +1,6 @@
 # Audit, phase 2: wrong releases: find them, block their source, replace them
 
-Status: spec, third draft (2026-12-14), with the decisions below. Not built.
+Status: built for 1.6.0 (2026-12-14); live tests on zou pending, see below.
 Background and the library checks are in audit-phase2-notes.md.
 
 ## What it is for
@@ -35,14 +35,22 @@ Seen on zou (2026-12-14):
 
 A **foreign language** for a file is one that is not in the rule's audio choices, not
 the title's original language, and not the subtitle language. A file is a
-foreign-market release when any of these hold (decided):
+foreign-market release when any of these hold (decided, refined after a library scan):
 
-1. an audio track is in a foreign language (worse when it comes first or is default);
-2. a forced subtitle track is in a foreign language (signs translated for that market);
-3. the only subtitles are in a foreign language.
+1. **the first (or default) audio track is in a foreign language** (French first in
+   Futurama, Rick and Morty and My Hero Academia; Italian first in Twin Peaks);
+2. **a foreign dub with forced subtitles in the same language**: signs translated for
+   that dub (The Simpsons, Initial D), unless the file has 3 or more foreign audio
+   languages: that is an international multi-dub release, not one market's (Clevatess:
+   10 audio tracks);
+3. **the only subtitles are in foreign languages** (Log Horizon: French only).
 
-Dual-audio anime releases (Japanese and English, English subtitles) are not foreign:
-English is a choice or the subtitle language.
+Not signals on their own, because the scan showed them on normal releases: forced
+subtitles without a matching dub (Family Guy: 108 streaming releases with ~14 subtitle
+languages, one of them forced), and a secondary dub (King of the Hill: a US disc with a
+Spanish dub). Dual-audio anime releases (Japanese and English, English subtitles) are
+never foreign. A TV rule should list "Original language" first, or originals in other
+languages count as foreign (Taskmaster Norway).
 
 ### Where each file came from
 

@@ -1,4 +1,5 @@
 """Audit phase 1: the nightly run against a fake Plex with several users."""
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -80,6 +81,7 @@ class Plex:
         self.lines = {}          # file path -> {stream index: lines}, from the tags
         self.read_lines = {}     # file path -> {stream index: lines}, by reading the file
         self.reads = []          # files whose subtitle tracks were read
+        self.sources = {}        # file path -> what the managing app knows about it
         self.fail_for = set()
         self.calls = 0
 
@@ -155,6 +157,8 @@ def fake(engine_mod, monkeypatch):
         monkeypatch.setattr(audit.plex, "account_user_tokens",
                             lambda: ({u: f"{u}-token" for u in p.users}, []))
         monkeypatch.setattr(audit, "line_counts", lambda path: p.lines.get(path, {}))
+        monkeypatch.setattr(audit, "Sources",
+                            lambda errors=None: SimpleNamespace(of=lambda path: p.sources.get(path)))
 
         def count_lines(path):
             p.reads.append(path)
@@ -995,3 +999,37 @@ def test_no_lookups_without_original_language_rules(db, engine_mod, fake, monkey
     _rule(db)
 
     assert audit.run_audit().audited == 1
+
+
+# --- wrong releases (phase 2) ---
+
+def test_a_foreign_market_release_is_recorded_with_its_source(db, engine_mod, fake):
+    adn = Video(100, "MHA", [Part(1, [A(11, "fre"), A(12, "jpn")], [S(21, "fre", forced=True)])])
+    p = fake({"Anime": [adn]})
+    p.sources["/media/1.mkv"] = {"app": "sonarr", "title_id": "99", "title": "My Hero Academia",
+                                 "file_id": "501", "episodes": [9005],
+                                 "release_name": "MHA.S01E05.ADN-ADNSTREAM",
+                                 "release_group": "ADNSTREAM", "languages": "French, Japanese"}
+    _rule(db, audio_languages="jpn,eng", subtitles="when_audio_differs")
+
+    report = audit.run_audit()
+
+    assert report.foreign == [("MHA", "audio fra first; fra dub with forced subtitles; subtitles only in fra",
+                               "sonarr, ADNSTREAM")]
+    assert any("another market" in line for line in audit.summary_lines(report))
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert (row.source_app, row.release_group, row.source_episodes) == ("sonarr", "ADNSTREAM", "[9005]")
+        assert json.loads(row.foreign)["languages"] == ["fra"]
+    assert {kind for _, _, kind, _ in p.set} >= {"audio"}, "tracks are still set meanwhile"
+
+
+def test_a_normal_file_has_no_source_lookup(db, engine_mod, fake):
+    p = fake({"Anime": [dual()]})
+    p.sources["/media/1.mkv"] = {"app": "sonarr"}
+    _rule(db)
+
+    audit.run_audit()
+
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().source_app is None

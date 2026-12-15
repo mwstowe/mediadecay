@@ -654,9 +654,113 @@ def create_app() -> Flask:
             db.expunge_all()
         finally:
             db.close()
+        from mediadecay import releases
         return render_template("audit.html", rules=rules, counts=counts, problems=problems,
                                status=status, rule_filter=rule_filter,
-                               labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION)
+                               labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION,
+                               wrong=releases.wrong_releases(), blocks=releases.blocks())
+
+    # --- Audit phase 2: wrong releases ----------------------------------------
+
+    def _release_entry(args):
+        """The wrong-releases entry the request is about: app+title+group, or part."""
+        from mediadecay import releases
+        part = args.get("part")
+        for e in releases.wrong_releases():
+            if part:
+                if any(f["part_id"] == part for f in e["files"]) and (
+                        e["part_id"] == part or e["group"] is None):
+                    return e
+            elif (e["app"] == args.get("app") and e["title_id"] == args.get("title")
+                  and (e["group"] or "") == (args.get("group") or "")):
+                return e
+        return None
+
+    def _want_languages(audit_file):
+        """A wrong-audio file's wanted languages, from its rule."""
+        from mediadecay import audit as audit_mod
+        from mediadecay.models import AuditRule
+        db = get_session()
+        try:
+            rule = db.get(AuditRule, audit_file.rule_id) if audit_file.rule_id else None
+            if rule is None:
+                return set()
+            return set().union(*[langs for _, langs in audit_mod._wanted_audio(
+                rule, audit_file.original_language)])
+        finally:
+            db.close()
+
+    @app.route("/audit/releases/fix", methods=["GET", "POST"])
+    @login_required
+    def audit_release_fix():
+        from mediadecay import releases
+        from mediadecay.models import AuditFile
+        args = request.form if request.method == "POST" else request.args
+        entry = _release_entry(args)
+        if entry is None or not entry["app"]:
+            flash("That release finding is gone, or its file isn't managed by Sonarr, Radarr or Medusa.", "error")
+            return redirect(url_for("audit_page") + "#releases")
+        if request.method == "GET":
+            others = None
+            if entry["group"]:
+                counts = releases.group_counts(entry["app"], entry["title_id"])
+                others = max(0, counts.get(entry["group"].lower(), 0) - len(entry["files"]))
+            return render_template("audit_release_fix.html", e=entry, others=others,
+                                   term=releases.block_term(entry["group"]) if entry["group"] else None,
+                                   tag=releases._tag_label(entry["group"]) if entry["group"] else None,
+                                   profile=releases.PROFILE_PREFIX + (entry["group"] or ""))
+        try:
+            if entry["group"] and entry["block"] is None:
+                releases.block(entry["app"], entry["title_id"], entry["title"], entry["group"])
+            ids = []
+            db = get_session()
+            try:
+                for f in entry["files"]:
+                    row = db.query(AuditFile).filter(AuditFile.part_id == f["part_id"]).one_or_none()
+                    if row is None:
+                        continue
+                    db.expunge(row)
+                    if row.foreign:
+                        ids.append(releases.queue_fix(row, bad_languages=f["languages"]))
+                    else:
+                        ids.append(releases.queue_fix(row, want_languages=_want_languages(row)))
+            finally:
+                db.close()
+        except Exception as e:
+            log.warning(f"Release fix for {entry['title']}: {e}")
+            flash(f"Could not apply the fix: {e}", "error")
+            return redirect(url_for("audit_page") + "#releases")
+        if args.get("search_now") and ids:
+            threading.Thread(target=_run_release_fixes, args=(ids,), daemon=True).start()
+            flash(f"{entry['title']}: fix confirmed; searching for {len(ids)} replacement(s) now.", "info")
+        else:
+            flash(f"{entry['title']}: fix confirmed; replacements are searched at the next maintenance run.",
+                  "info")
+        return redirect(url_for("audit_page") + "#releases")
+
+    def _run_release_fixes(ids):
+        from mediadecay import releases
+        from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
+        if not acquire_maintenance_lock():
+            log.info("Release fixes wait for the maintenance run already in progress")
+            return
+        try:
+            releases.run_fixes(only=ids)
+        except Exception as e:
+            log.warning(f"Release fixes failed: {e}")
+        finally:
+            release_maintenance_lock()
+
+    @app.route("/audit/releases/blocks/<int:block_id>/remove", methods=["POST"])
+    @login_required
+    def audit_release_unblock(block_id):
+        from mediadecay import releases
+        try:
+            releases.unblock(block_id)
+            flash("Block removed.", "info")
+        except Exception as e:
+            flash(f"Could not remove the block: {e}", "error")
+        return redirect(url_for("audit_page") + "#releases")
 
     @app.route("/audit/rules/new", methods=["GET", "POST"])
     @login_required

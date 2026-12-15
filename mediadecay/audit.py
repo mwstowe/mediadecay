@@ -21,6 +21,7 @@ from mediadecay import speech
 from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
+from mediadecay.releases import Sources
 from mediadecay.db import readonly_session, session_scope
 from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection
 
@@ -284,6 +285,45 @@ def validate_settings(s: dict) -> list[str]:
     return errors
 
 
+def foreign_signals(part, rule, original=None, looks_full=frozenset()) -> tuple[list, set]:
+    """(signals, foreign languages) when the file looks like a release made for another
+    market (audit phase 2), else ([], set()).
+
+    A foreign language is one that is not a rule audio choice, not the title's original
+    language and not the subtitle language. Signals:
+    1. the first (or default) audio track is in a foreign language;
+    2. a foreign dub with forced subtitles in the same language (signs translated for
+       that dub), unless the file has 3+ foreign audio languages (an international
+       multi-dub release, not one market's);
+    3. the only subtitles are in foreign languages.
+    A secondary dub alone, or forced subtitles without a matching dub, is not a signal
+    (US discs with a Spanish dub; streaming releases with many subtitle languages).
+    """
+    ok = set().union(*[langs for _, langs in _wanted_audio(rule, original)])
+    ok |= {norm_lang(rule.subtitle_language)} | _UNTAGGED
+    if original:
+        ok |= original_matches(original)
+    signals, foreign = [], set()
+    audio = [a for a in part.audioStreams() if not _is_commentary(a)]
+    dubs = {norm_lang(a.languageCode) for a in audio} - ok
+    lead = [a for i, a in enumerate(audio) if i == 0 or getattr(a, "default", False)]
+    lead_foreign = sorted({norm_lang(a.languageCode) for a in lead} - ok)
+    if lead_foreign:
+        signals.append(f"audio {', '.join(lead_foreign)} first")
+        foreign |= set(lead_foreign)
+    subs = part.subtitleStreams()
+    forced = {norm_lang(s.languageCode) for s in subs if subtitle_kind(s, looks_full) == "forced"}
+    dubbed_signs = sorted(forced & dubs) if len(dubs) < 3 else []
+    if dubbed_signs:
+        signals.append(f"{', '.join(dubbed_signs)} dub with forced subtitles")
+        foreign |= set(dubbed_signs)
+    tagged = {norm_lang(s.languageCode) for s in subs} - _UNTAGGED
+    if tagged and not tagged & ok:
+        signals.append(f"subtitles only in {', '.join(sorted(tagged))}")
+        foreign |= tagged
+    return signals, foreign
+
+
 def track_settings(rule, original=None) -> str:
     """The rule settings that decide which tracks are picked, normalized.
 
@@ -324,6 +364,7 @@ class AuditReport:
     statuses: Counter = field(default_factory=Counter)
     attention: list = field(default_factory=list)        # (title, status, note), this run
     selections: list = field(default_factory=list)       # (title, what, user count)
+    foreign: list = field(default_factory=list)          # (title, signals, source), this run
     subtitles_added: list = field(default_factory=list)  # titles
     searches: int = 0
     line_reads: int = 0
@@ -334,7 +375,8 @@ class AuditReport:
 
     @property
     def has_news(self) -> bool:
-        return bool(self.attention or self.selections or self.subtitles_added or self.errors)
+        return bool(self.attention or self.selections or self.subtitles_added or self.errors
+                    or self.foreign)
 
 
 def _utcnow_naive() -> datetime:
@@ -693,7 +735,7 @@ def _detect_untagged(video, part, row, report):
 
 
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
-                original=None):
+                original=None, sources=None):
     part_id = str(part.id)
     replaced = row is not None and (row.size != part.size or row.file_path != part.file)
     if replaced:
@@ -772,6 +814,19 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
     if heard and not note:
         note = f"audio untagged; sounds like {', '.join(heard)}"
 
+    signals, foreign_langs = foreign_signals(part, rule, original, looks_full)
+    source = None
+    if (signals or status == "wrong_audio") and sources is not None:
+        try:
+            source = sources.of(part.file)
+        except Exception as e:
+            report.errors.append(f"{title}: release source: {e}")
+    if signals:
+        where = ""
+        if source:
+            where = f"{source['app']}" + (f", {source['release_group']}" if source.get("release_group") else "")
+        report.foreign.append((title, "; ".join(signals), where))
+
     report.audited += 1
     report.statuses[status] += 1
     if status in ATTENTION:
@@ -802,6 +857,17 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.original_language = original if uses_original(rule) else None
         rec.subtitle_lines = subtitle_lines
         rec.audio_detected = audio_detected
+        rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
+                       if signals else None)
+        src = source or {}
+        rec.source_app = src.get("app")
+        rec.source_title_id = src.get("title_id")
+        rec.source_title = src.get("title")
+        rec.source_file_id = src.get("file_id")
+        rec.source_episodes = json.dumps(src["episodes"]) if src.get("episodes") else None
+        rec.release_name = src.get("release_name")
+        rec.release_group = src.get("release_group")
+        rec.release_languages = src.get("languages")
 
 
 def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
@@ -834,6 +900,7 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
 
     now = _utcnow_naive()
     originals = OriginalLanguages(report.errors) if any(uses_original(r) for r in rules) else None
+    sources = Sources(report.errors)
     try:
         for video, rule, title, item in _covered_videos(rules, report):
             try:
@@ -849,7 +916,7 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                 for listed in work:
                     part = _find_part(video, str(listed.id)) or listed
                     _audit_part(video, part, rule, title, files.get(str(part.id)), selections,
-                                users, now, dry_run, report, original)
+                                users, now, dry_run, report, original, sources)
             except Exception as e:
                 log.warning(f"Audit: {title}: {e}")
                 report.errors.append(f"{title}: {e}")
@@ -896,6 +963,10 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
         lines.append(f"Needs attention ({len(report.attention)}):")
         lines += _capped(report.attention,
                          lambda a: f"{a[0]}: {STATUS_LABELS.get(a[1], a[1])}" + (f" ({a[2]})" if a[2] else ""),
+                         bullet)
+    if report.foreign:
+        lines.append(f"Releases made for another market ({len(report.foreign)}), see the Audit page:")
+        lines += _capped(report.foreign, lambda f: f"{f[0]}: {f[1]}" + (f" [{f[2]}]" if f[2] else ""),
                          bullet)
     if report.users_without_token:
         lines.append(f"Users skipped, no Plex token: {', '.join(report.users_without_token)}")

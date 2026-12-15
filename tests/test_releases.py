@@ -1,0 +1,409 @@
+"""Audit phase 2: wrong releases: finding them, blocking their source, replacing them.
+Sonarr, Radarr and Medusa are fakes; nothing is contacted."""
+import json
+import re
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from mediadecay import audit, releases
+from mediadecay.clients import arr, medusa
+from mediadecay.models import ActionLog, AuditFile, ReleaseBlock, ReleaseFix
+
+
+def A(sid, lang, title=""):
+    return SimpleNamespace(id=sid, languageCode=lang, title=title, channels=2, selected=False,
+                           codec="aac")
+
+
+def S(sid, lang, title="", forced=False):
+    return SimpleNamespace(id=sid, languageCode=lang, title=title, codec="srt", forced=forced,
+                           hearingImpaired=False)
+
+
+def part(audio, subs=()):
+    return SimpleNamespace(audioStreams=lambda: list(audio), subtitleStreams=lambda: list(subs))
+
+
+ANIME = SimpleNamespace(audio_languages="jpn,eng", if_no_preferred_audio="report",
+                        subtitles="when_audio_differs", subtitle_language="eng",
+                        subtitle_types="full,sdh")
+TV = SimpleNamespace(audio_languages="eng", if_no_preferred_audio="report", subtitles="off",
+                     subtitle_language="eng", subtitle_types="full,sdh")
+
+
+# --- the signals ---
+
+def test_my_hero_academia_adn_release():
+    p = part([A(1, "fre"), A(2, "jpn")], [S(10, "fre", forced=True)])
+
+    signals, langs = audit.foreign_signals(p, ANIME)
+
+    assert signals == ["audio fra first", "fra dub with forced subtitles", "subtitles only in fra"]
+    assert langs == {"fra"}
+
+
+def test_rick_and_morty_s08e09():
+    p = part([A(1, "fre"), A(2, "eng")], [S(10, "fre")])
+
+    signals, langs = audit.foreign_signals(p, TV)
+
+    assert signals == ["audio fra first", "subtitles only in fra"] and langs == {"fra"}
+
+
+def test_simpsons_french_dub_with_french_signs():
+    p = part([A(1, "eng"), A(2, "fre")], [S(10, "eng"), S(11, "fre", forced=True), S(12, "fre")])
+
+    assert audit.foreign_signals(p, TV)[0] == ["fra dub with forced subtitles"]
+
+
+def test_initial_d_french_release():
+    p = part([A(1, "jpn"), A(2, "fre")], [S(10, "fre"), S(11, "fre", "FR Forced", forced=True)])
+
+    assert audit.foreign_signals(p, ANIME)[0] == ["fra dub with forced subtitles", "subtitles only in fra"]
+
+
+def test_a_default_foreign_track_counts_like_a_first_one():
+    eng, ita = A(1, "eng"), A(2, "ita")
+    ita.default = True
+
+    assert audit.foreign_signals(part([eng, ita], [S(10, "eng")]), TV)[0] == ["audio ita first"]
+
+
+@pytest.mark.parametrize("p", [
+    part([A(1, "jpn"), A(2, "eng")], [S(10, "eng"), S(11, "eng", "Signs", forced=True)]),
+    part([A(1, "jpn")], [S(10, "ara"), S(11, "deu"), S(12, "eng", "English", forced=True)]),
+    part([A(1, "und")], []),
+    part([A(1, "jpn")], []),
+    # Family Guy: English, many subtitle languages, one of them forced
+    part([A(1, "eng")], [S(10, "eng"), S(11, "dan"), S(12, "spa"), S(13, "spa", "Forced", forced=True)]),
+    # Clevatess: an international multi-dub, Japanese first
+    part([A(1, "jpn"), A(2, "eng"), A(3, "ara"), A(4, "fre"), A(5, "ger")],
+         [S(10, "eng"), S(11, "fre", forced=True)]),
+    # King of the Hill: a US disc with a Spanish dub
+    part([A(1, "eng"), A(2, "eng"), A(3, "spa")], [S(10, "eng")]),
+], ids=["dual audio anime", "multi-language subtitles", "untagged", "no subtitles",
+        "streaming subtitles", "international multi-dub", "secondary dub"])
+def test_normal_releases_are_not_foreign(p):
+    rule = TV if p.audioStreams()[0].languageCode == "eng" else ANIME
+    assert audit.foreign_signals(p, rule) == ([], set())
+
+
+def test_the_original_language_is_not_foreign():
+    rule = SimpleNamespace(**{**vars(TV), "audio_languages": "original"})
+    p = part([A(1, "fre")], [S(10, "eng")])
+
+    assert audit.foreign_signals(p, rule, original="fra") == ([], set())
+
+
+# --- where a file came from ---
+
+@pytest.fixture
+def apps(db, monkeypatch):
+    """Fake Sonarr (My Hero Academia), Radarr (a movie) and Medusa (Rick and Morty)."""
+    state = SimpleNamespace(
+        series=[{"id": 99, "title": "My Hero Academia", "path": "/tv/MHA"}],
+        sonarr_files={99: [{"id": 501, "path": "/tv/MHA/1x05.mkv", "releaseGroup": "ADNSTREAM",
+                            "sceneName": "My.Hero.Academia.S01E05.1080p.ADN.WEB-DL.DUAL-ADNSTREAM",
+                            "languages": [{"name": "French"}, {"name": "Japanese"}]},
+                           {"id": 502, "path": "/tv/MHA/1x04.mkv", "releaseGroup": "Kitsune"}]},
+        sonarr_episodes={99: [{"id": 9005, "episodeFileId": 501, "hasFile": True},
+                              {"id": 9004, "episodeFileId": 502, "hasFile": True}]},
+        movies=[{"id": 7, "title": "A Film", "movieFile": {"id": 70, "path": "/movies/film.mkv",
+                                                           "releaseGroup": "GRP", "sceneName": "A.Film-GRP"}}],
+        shows=[{"title": "Rick and Morty", "id": {"slug": "tvdb275274"},
+                "config": {"location": "/tv/Rick and Morty", "release": {"ignoredWords": ["cam"]}}}],
+        medusa_eps={"tvdb275274": [
+            {"slug": "s08e09", "file": {"location": "/tv/Rick and Morty/8x09.mkv"},
+             "release": {"name": "rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson",
+                         "group": "higgsboson"}}]},
+        calls=[], tags=[], profiles=[], history=[], releases=[], ignored={})
+
+    def call(*a):
+        state.calls.append(a)
+
+    monkeypatch.setattr(arr, "titles", lambda app: state.series if app == "sonarr" else state.movies)
+    monkeypatch.setattr(arr, "files", lambda app, tid: list(state.sonarr_files.get(tid, []))
+                        if app == "sonarr" else [m["movieFile"] for m in state.movies if m["id"] == tid])
+    monkeypatch.setattr(arr, "episodes", lambda tid: state.sonarr_episodes.get(tid, []))
+    monkeypatch.setattr(medusa, "get_all_shows", lambda: state.shows)
+    monkeypatch.setattr(medusa, "get_episodes", lambda slug: state.medusa_eps.get(slug, []))
+    monkeypatch.setattr(medusa, "invalidate_cache", lambda: None)
+
+    def ensure_tag(app, label):
+        for t in state.tags:
+            if t["label"] == label:
+                return t["id"]
+        state.tags.append({"id": 40 + len(state.tags), "label": label})
+        call("tag", app, label)
+        return state.tags[-1]["id"]
+
+    def save_profile(app, profile):
+        if not profile.get("id"):
+            profile = {**profile, "id": 60 + len(state.profiles)}
+            state.profiles.append(profile)
+        call("profile", app, profile["name"], tuple(profile["ignored"]), tuple(profile["tags"]))
+        return profile
+
+    monkeypatch.setattr(arr, "ensure_tag", ensure_tag)
+    monkeypatch.setattr(arr, "release_profiles", lambda app: state.profiles)
+    monkeypatch.setattr(arr, "save_release_profile", save_profile)
+    monkeypatch.setattr(arr, "tag_titles", lambda app, ids, tag, add=True: call("tag_titles", app, tuple(ids), tag, add))
+    monkeypatch.setattr(arr, "delete_release_profile", lambda app, pid: call("delete_profile", app, pid))
+    monkeypatch.setattr(arr, "delete_tag", lambda app, tid: call("delete_tag", app, tid))
+    monkeypatch.setattr(arr, "history", lambda app, tid, ep=None: state.history)
+    monkeypatch.setattr(arr, "mark_failed", lambda app, hid: call("mark_failed", app, hid))
+    monkeypatch.setattr(arr, "search_releases", lambda app, episode_id=None, movie_id=None: state.releases)
+    monkeypatch.setattr(arr, "delete_file", lambda app, fid: call("delete_file", app, fid))
+    monkeypatch.setattr(arr, "grab", lambda app, guid, idx: call("grab", app, guid, idx))
+    monkeypatch.setattr(arr, "search_command", lambda app, ids: call("search", app, tuple(ids)))
+
+    def set_words(slug, words):
+        state.ignored[slug] = list(words)
+        state.shows[0]["config"]["release"]["ignoredWords"] = list(words)
+        call("ignored_words", slug, tuple(words))
+    monkeypatch.setattr(medusa, "set_ignored_words", set_words)
+    monkeypatch.setattr(medusa, "failed_search", lambda slug, eps: call("failed_search", slug, tuple(eps)))
+    return state
+
+
+def test_sources_sonarr(apps):
+    src = releases.Sources().of("/tv/MHA/1x05.mkv")
+
+    assert src["app"] == "sonarr" and src["title_id"] == "99" and src["file_id"] == "501"
+    assert src["release_group"] == "ADNSTREAM" and src["episodes"] == [9005]
+    assert src["languages"] == "French, Japanese"
+
+
+def test_sources_medusa_and_radarr(apps):
+    s = releases.Sources()
+
+    med = s.of("/tv/Rick and Morty/8x09.mkv")
+    assert (med["app"], med["title_id"], med["release_group"], med["episodes"]) == \
+        ("medusa", "tvdb275274", "higgsboson", ["s08e09"])
+    assert s.of("/movies/film.mkv")["app"] == "radarr"
+    assert s.of("/elsewhere/x.mkv") is None
+
+
+def test_market_markers():
+    assert releases.market_markers("My.Hero.Academia.S01E05.1080p.ADN.WEB-DL.DUAL-ADNSTREAM") == ["ADN"]
+    assert releases.market_markers("Show.S01E01.VOSTFR.1080p") == ["VOSTFR"]
+    assert releases.market_markers("Show.S01E01.1080p.WEB-DL") == []
+
+
+# --- blocking ---
+
+def _matches(term, name):
+    body, flags = term[1:].rsplit("/", 1)
+    return re.search(body, name, re.I if "i" in flags else 0) is not None
+
+
+@pytest.mark.parametrize("name,hit", [
+    ("My.Hero.Academia.S01E05.1080p.ADN.WEB-DL.DUAL.AAC2.0.H.264-ADNSTREAM", True),
+    ("[ADNSTREAM] My Hero Academia - 05 [1080p]", True),
+    ("My.Hero.Academia.S01E05.1080p-adnstream.mkv", True),
+    ("My.Hero.Academia.S01E05.1080p-ADNSTREAMER", False),
+    ("ADNSTREAM.Documentary.S01E01-GRP", False),
+])
+def test_block_term(name, hit):
+    assert _matches(releases.block_term("ADNSTREAM"), name) is hit
+
+
+def test_block_sonarr_for_one_title(apps, db):
+    rec = releases.block("sonarr", "99", "My Hero Academia", "ADNSTREAM")
+
+    assert ("tag", "sonarr", "md-block-adnstream") in apps.calls
+    profile = next(c for c in apps.calls if c[0] == "profile")
+    assert profile[2] == "MediaDecay: block ADNSTREAM" and profile[4] == (rec.tag_id,)
+    assert ("tag_titles", "sonarr", (99,), rec.tag_id, True) in apps.calls
+    with db.readonly_session() as s:
+        assert s.query(ActionLog).filter_by(action_taken="audit_block").count() == 1
+
+    apps.calls.clear()
+    assert releases.block("sonarr", "99", "My Hero Academia", "ADNSTREAM").id == rec.id
+    assert apps.calls == [], "already blocked: nothing changes"
+
+
+def test_unblock_sonarr_removes_what_it_added(apps, db):
+    rec = releases.block("sonarr", "99", "My Hero Academia", "ADNSTREAM")
+    apps.calls.clear()
+
+    releases.unblock(rec.id)
+
+    assert apps.calls == [("tag_titles", "sonarr", (99,), rec.tag_id, False),
+                          ("delete_profile", "sonarr", rec.profile_id),
+                          ("delete_tag", "sonarr", rec.tag_id)]
+    with db.readonly_session() as s:
+        assert s.query(ReleaseBlock).count() == 0
+
+
+def test_block_medusa_per_show(apps, db):
+    releases.block("medusa", "tvdb275274", "Rick and Morty", "higgsboson")
+
+    assert apps.ignored["tvdb275274"] == ["cam", "higgsboson"], "the show's list, kept"
+    rec = releases.blocks()[0]
+    releases.unblock(rec.id)
+    assert apps.ignored["tvdb275274"] == ["cam"], "only our word is removed"
+
+
+def test_block_medusa_word_already_there_is_not_removed_later(apps, db):
+    apps.shows[0]["config"]["release"]["ignoredWords"] = ["higgsboson"]
+
+    rec = releases.block("medusa", "tvdb275274", "Rick and Morty", "higgsboson")
+    releases.unblock(rec.id)
+
+    assert not any(c[0] == "ignored_words" for c in apps.calls)
+
+
+# --- choosing a replacement ---
+
+def R(title, group="GOOD", langs=("Japanese",), rejections=(), guid="g", idx=1):
+    return {"title": title, "releaseGroup": group, "languages": [{"name": x} for x in langs],
+            "rejections": list(rejections), "guid": guid, "indexerId": idx}
+
+
+def test_candidate_skips_blocked_wrong_language_and_real_rejections():
+    fix = SimpleNamespace(bad_languages="fra", want_languages=None, group="ADNSTREAM",
+                          release_name="old")
+    offered = [R("old", group="X"),
+               R("ADN again", group="ADNSTREAM"),
+               R("French", langs=("French", "Japanese")),
+               R("Blocklisted", rejections=["Release is blocklisted"]),
+               R("Good", rejections=["Existing file on disk is of equal or higher preference"]),
+               R("Also good")]
+
+    assert releases._candidate(offered, fix)["title"] == "Good"
+
+
+def test_candidate_for_wrong_audio_needs_a_wanted_language():
+    fix = SimpleNamespace(bad_languages=None, want_languages="jpn", group=None, release_name="dub")
+    assert releases._candidate([R("Dub", langs=("English",))], fix) is None
+    assert releases._candidate([R("Dual", langs=("Japanese", "English"))], fix)["title"] == "Dual"
+    assert releases._candidate([R("Unknown", langs=("Unknown",))], fix)["title"] == "Unknown"
+
+
+# --- fixes ---
+
+def _audit_row(db, **kw):
+    fields = dict(part_id="1", rating_key="1", title="My Hero Academia - S01E05", status="ok",
+                  file_path="/tv/MHA/1x05.mkv", size=1, source_app="sonarr", source_title_id="99",
+                  source_title="My Hero Academia", source_file_id="501",
+                  source_episodes=json.dumps([9005]),
+                  release_name="My.Hero.Academia.S01E05.1080p.ADN.WEB-DL.DUAL-ADNSTREAM",
+                  release_group="ADNSTREAM",
+                  foreign=json.dumps({"signals": ["audio fra"], "languages": ["fra"]}))
+    fields.update(kw)
+    with db.session_scope() as s:
+        s.add(AuditFile(**fields))
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).filter_by(part_id=fields["part_id"]).one()
+        s.expunge(row)
+    return row
+
+
+def test_sonarr_fix_blocklists_then_replaces(apps, db):
+    apps.history = [{"id": 1, "eventType": "grabbed", "downloadId": "d1",
+                     "sourceTitle": "My.Hero.Academia.S01E05.1080p.ADN.WEB-DL.DUAL-ADNSTREAM"},
+                    {"id": 2, "eventType": "downloadFolderImported", "downloadId": "d1",
+                     "data": {"importedPath": "/tv/MHA/1x05.mkv"}}]
+    apps.releases = [R("My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", guid="new", idx=3)]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert [c for c in apps.calls if c[0] in ("mark_failed", "delete_file", "grab")] == [
+        ("mark_failed", "sonarr", 1), ("delete_file", "sonarr", 501), ("grab", "sonarr", "new", 3)]
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "grabbed" and fix.new_release.endswith("-GOOD")
+
+
+def test_nothing_suitable_keeps_the_file_and_waits_a_week(apps, db):
+    apps.releases = [R("ADN", group="ADNSTREAM")]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert not any(c[0] in ("delete_file", "grab") for c in apps.calls)
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "waiting" and fix.next_try_at - fix.updated_at >= timedelta(days=6)
+        assert "no download record" in fix.note or "nothing suitable" in fix.note
+    apps.calls.clear()
+    releases.run_fixes()
+    assert apps.calls == [], "not again before the week is up"
+
+
+def test_a_grabbed_replacement_is_done_once_imported(apps, db):
+    apps.releases = [R("Good", guid="new")]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+    releases.run_fixes()
+
+    apps.sonarr_episodes[99][0]["episodeFileId"] = 777
+    releases.run_fixes()
+
+    with db.readonly_session() as s:
+        assert s.get(ReleaseFix, fid).state == "done"
+
+
+def test_if_the_grab_fails_after_deleting_the_app_searches(apps, db, monkeypatch):
+    apps.releases = [R("Good", guid="gone")]
+
+    def gone(*a):
+        raise RuntimeError("release no longer available")
+    monkeypatch.setattr(arr, "grab", gone)
+    releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert ("search", "sonarr", (9005,)) in apps.calls
+
+
+def test_a_file_already_replaced_is_not_deleted(apps, db):
+    apps.releases = [R("Good")]
+    apps.sonarr_files[99] = [f for f in apps.sonarr_files[99] if f["id"] != 501]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert not any(c[0] == "delete_file" for c in apps.calls)
+    with db.readonly_session() as s:
+        assert s.get(ReleaseFix, fid).state == "done"
+
+
+def test_medusa_fix_marks_failed_and_waits_for_the_new_release(apps, db):
+    row = _audit_row(db, part_id="2", source_app="medusa", source_title_id="tvdb275274",
+                     source_title="Rick and Morty", source_file_id="s08e09",
+                     source_episodes=json.dumps(["s08e09"]), file_path="/tv/Rick and Morty/8x09.mkv",
+                     release_name="rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson",
+                     release_group="higgsboson")
+    fid = releases.queue_fix(row, bad_languages=["fra"])
+
+    releases.run_fixes()
+    assert ("failed_search", "tvdb275274", ("s08e09",)) in apps.calls
+
+    apps.medusa_eps["tvdb275274"][0]["release"] = {"name": "Rick.and.Morty.S08E09.1080p.WEB-GOOD"}
+    releases.run_fixes()
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "done" and fix.new_release.endswith("GOOD")
+
+
+def test_queueing_twice_gives_the_same_fix(apps, db):
+    row = _audit_row(db)
+    assert releases.queue_fix(row, ["fra"]) == releases.queue_fix(row, ["fra"])
+
+
+def test_wrong_releases_grouped_for_the_page(apps, db):
+    _audit_row(db, part_id="1")
+    _audit_row(db, part_id="3", title="My Hero Academia - S01E06", source_file_id="503")
+    _audit_row(db, part_id="4", title="Dub - S01E01", status="wrong_audio", foreign=None,
+               release_group="DUBGRP", source_title="Dub", source_title_id="12")
+
+    entries = releases.wrong_releases()
+
+    mha = next(e for e in entries if e["group"] == "ADNSTREAM")
+    assert len(mha["files"]) == 2 and mha["files"][0]["signals"] == "audio fra"
+    dub = next(e for e in entries if e["title"] == "Dub")
+    assert dub["group"] is None and dub["part_id"] == "4", "wrong audio: per file"

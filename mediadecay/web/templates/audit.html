@@ -33,6 +33,46 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
 <p>No audit rules yet.</p>
 {% endif %}
 
+<h2 id="releases" style="margin-top:2rem;">Wrong releases</h2>
+<p style="color:#aaa;max-width:60rem;font-size:0.9rem;">Files the audit can't fix by choosing tracks: made for another market
+(audio or forced subtitles in a language that isn't a choice, the original, or the subtitle language) or with the wrong audio.
+<strong>Fix</strong> shows what would change before anything does: block the group for that title only, make sure the exact
+release is never fetched again, and replace the file.</p>
+{% if wrong %}
+<table>
+  <tr><th>Title</th><th>App</th><th>Group</th><th>Files</th><th>Why</th><th>Fix</th><th></th></tr>
+  {% for e in wrong %}
+  <tr>
+    <td>{{ e.title }}{% if not e.group %}<br><span style="font-size:0.8rem;color:#aaa;">{{ e.files[0].title }}</span>{% endif %}</td>
+    <td>{{ e.app or "not managed" }}</td>
+    <td>{{ e.group or "—" }}{% if e.block %} <span style="color:#7c7;">(blocked)</span>{% endif %}</td>
+    <td>{{ e.files | length }}</td>
+    <td style="font-size:0.85rem;">{{ e.files[0].signals }}{% if e.files[0].markers %} · name: {{ e.files[0].markers | join(", ") }}{% endif %}{% if e.files[0].app_languages %} · {{ e.app }}: {{ e.files[0].app_languages }}{% endif %}</td>
+    <td style="font-size:0.85rem;">{% set states = e.files | selectattr("fix_state") | map(attribute="fix_state") | list %}{% if states %}{% for s in states | unique %}{{ s }}: {{ states | select("equalto", s) | list | length }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
+    <td>{% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No wrong releases found.</p>
+{% endif %}
+{% if blocks %}
+<h3>Blocked by MediaDecay</h3>
+<table>
+  <tr><th>Title</th><th>App</th><th>Group</th><th>Since</th><th></th></tr>
+  {% for b in blocks %}
+  <tr>
+    <td>{{ b.title }}</td><td>{{ b.app }}</td><td>{{ b.group }}</td>
+    <td style="font-size:0.85rem;">{{ b.created_at.strftime('%Y-%m-%d') if b.created_at else "" }}</td>
+    <td><form method="post" action="{{ url_for('audit_release_unblock', block_id=b.id) }}" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm" onclick="return confirm('Remove this block? Only what MediaDecay added is undone.')">Unblock</button>
+    </form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
 <h2 style="margin-top:2rem;">Needs attention</h2>
 <p style="font-size:0.9rem;">
   {% for s in attention %}
