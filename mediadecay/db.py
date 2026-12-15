@@ -174,6 +174,7 @@ def _migrate():
         _add_col("audit_files", "subtitle_lines", "TEXT", "NULL")
         _add_col("audit_files", "audio_detected", "TEXT", "NULL")
         _add_col("audit_files", "foreign", "TEXT", "NULL")
+        _add_col("audit_rules", "release_fixes", "VARCHAR", "'list'")
         _add_col("audit_files", "source_app", "VARCHAR", "NULL")
         _add_col("audit_files", "source_title_id", "VARCHAR", "NULL")
         _add_col("audit_files", "source_title", "VARCHAR", "NULL")

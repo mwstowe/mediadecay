@@ -572,6 +572,7 @@ def create_app() -> Flask:
             "subtitle_types": _choices("kind"),
             "set_selection": "set_selection" in form,
             "fetch_subtitles": "fetch_subtitles" in form,
+            "release_fixes": form.get("release_fixes", "list"),
             "enabled": "enabled" in form,
         }
 
@@ -611,7 +612,7 @@ def create_app() -> Flask:
                 values = {c: getattr(rule, c) for c in (
                     "scope", "plex_library", "plex_rating_key", "media_title", "audio_languages",
                     "if_no_preferred_audio", "subtitles", "subtitle_language", "subtitle_types",
-                    "set_selection", "fetch_subtitles", "enabled")}
+                    "set_selection", "fetch_subtitles", "release_fixes", "enabled")}
             else:
                 values = {"scope": request.args.get("scope", "library"),
                           "plex_library": request.args.get("plex_library"),
@@ -620,7 +621,7 @@ def create_app() -> Flask:
                           "audio_languages": "eng", "if_no_preferred_audio": "report",
                           "subtitles": "off", "subtitle_language": "eng",
                           "subtitle_types": "full,sdh", "set_selection": True,
-                          "fetch_subtitles": False, "enabled": True}
+                          "fetch_subtitles": False, "release_fixes": "list", "enabled": True}
         from mediadecay import languages
 
         def _padded(value):
@@ -676,25 +677,10 @@ def create_app() -> Flask:
                 return e
         return None
 
-    def _want_languages(audit_file):
-        """A wrong-audio file's wanted languages, from its rule."""
-        from mediadecay import audit as audit_mod
-        from mediadecay.models import AuditRule
-        db = get_session()
-        try:
-            rule = db.get(AuditRule, audit_file.rule_id) if audit_file.rule_id else None
-            if rule is None:
-                return set()
-            return set().union(*[langs for _, langs in audit_mod._wanted_audio(
-                rule, audit_file.original_language)])
-        finally:
-            db.close()
-
     @app.route("/audit/releases/fix", methods=["GET", "POST"])
     @login_required
     def audit_release_fix():
         from mediadecay import releases
-        from mediadecay.models import AuditFile
         args = request.form if request.method == "POST" else request.args
         entry = _release_entry(args)
         if entry is None or not entry["app"]:
@@ -710,22 +696,7 @@ def create_app() -> Flask:
                                    tag=releases._tag_label(entry["group"]) if entry["group"] else None,
                                    profile=releases.PROFILE_PREFIX + (entry["group"] or ""))
         try:
-            if entry["group"] and entry["block"] is None:
-                releases.block(entry["app"], entry["title_id"], entry["title"], entry["group"])
-            ids = []
-            db = get_session()
-            try:
-                for f in entry["files"]:
-                    row = db.query(AuditFile).filter(AuditFile.part_id == f["part_id"]).one_or_none()
-                    if row is None:
-                        continue
-                    db.expunge(row)
-                    if row.foreign:
-                        ids.append(releases.queue_fix(row, bad_languages=f["languages"]))
-                    else:
-                        ids.append(releases.queue_fix(row, want_languages=_want_languages(row)))
-            finally:
-                db.close()
+            ids = releases.fix_entry(entry)
         except Exception as e:
             log.warning(f"Release fix for {entry['title']}: {e}")
             flash(f"Could not apply the fix: {e}", "error")

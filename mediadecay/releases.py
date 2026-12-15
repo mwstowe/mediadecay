@@ -473,3 +473,69 @@ def blocks() -> list:
         rows = s.query(ReleaseBlock).order_by(ReleaseBlock.title).all()
         s.expunge_all()
     return rows
+
+
+def _want_languages(audit_file):
+    """A wrong-audio file's wanted languages, from its rule."""
+    from mediadecay import audit as audit_mod
+    from mediadecay.models import AuditRule
+    with readonly_session() as s:
+        rule = s.get(AuditRule, audit_file.rule_id) if audit_file.rule_id else None
+        if rule is None:
+            return set()
+        return set().union(*[langs for _, langs in audit_mod._wanted_audio(
+            rule, audit_file.original_language)])
+
+
+def fix_entry(entry, parts=None) -> list[int]:
+    """Apply a fix to one wrong-releases entry (or only its files in `parts`): block
+    the group for the title if there is one, and queue each file's replacement.
+    Returns the fix ids. Callers: the confirmation page, and auto_fix."""
+    from mediadecay.models import AuditFile
+    if entry["group"] and entry["block"] is None:
+        block(entry["app"], entry["title_id"], entry["title"], entry["group"])
+    ids = []
+    for f in entry["files"]:
+        if parts is not None and f["part_id"] not in parts:
+            continue
+        with readonly_session() as s:
+            row = s.query(AuditFile).filter(AuditFile.part_id == f["part_id"]).one_or_none()
+            if row is None:
+                continue
+            s.expunge(row)
+        if row.foreign:
+            ids.append(queue_fix(row, bad_languages=f["languages"]))
+        else:
+            ids.append(queue_fix(row, want_languages=_want_languages(row)))
+    return ids
+
+
+def auto_fix() -> list[tuple]:
+    """Fix new findings under rules set to fix wrong releases automatically: the same
+    steps as a confirmed fix. Returns (title, group or file, files) per entry fixed."""
+    from mediadecay.models import AuditFile, AuditRule
+    with readonly_session() as s:
+        auto_rules = {r.id for r in s.query(AuditRule).filter(
+            AuditRule.release_fixes == "auto", AuditRule.enabled == True).all()}  # noqa: E712
+        if not auto_rules:
+            return []
+        rule_of = {f.part_id: f.rule_id for f in s.query(AuditFile.part_id, AuditFile.rule_id).filter(
+            AuditFile.rule_id.in_(auto_rules)).all()}
+    done = []
+    for entry in wrong_releases():
+        if not entry["app"]:
+            continue
+        parts = {f["part_id"] for f in entry["files"]
+                 if f["fix"] is None and rule_of.get(f["part_id"]) in auto_rules}
+        if not parts:
+            continue
+        try:
+            ids = fix_entry(entry, parts)
+        except Exception as e:
+            log.warning(f"Automatic release fix for {entry['title']}: {e}")
+            continue
+        done.append((entry["title"], entry["group"] or entry["files"][0]["title"], len(ids)))
+        log.info(f"Automatic release fix: {entry['title']} ({entry['group'] or 'one file'}), "
+                 f"{len(ids)} file(s)")
+    return done
+

@@ -166,6 +166,7 @@ class AuditRule(Base):
     subtitle_types: Mapped[str] = mapped_column(String, default="full,sdh")  # comma list, best first
     set_selection: Mapped[bool] = mapped_column(Boolean, default=True)
     fetch_subtitles: Mapped[bool] = mapped_column(Boolean, default=False)
+    release_fixes: Mapped[str] = mapped_column(String, default="list")  # list / auto (phase 2)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 

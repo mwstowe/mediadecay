@@ -324,7 +324,13 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     # 11. Carry on with release fixes confirmed on the Audit page (searches, checking
     # that grabbed replacements were imported). Live runs only.
     if not dry_run:
-        from mediadecay.releases import run_fixes
+        from mediadecay.releases import auto_fix, run_fixes
+        try:
+            fixed = auto_fix()
+            if result.audit is not None:
+                result.audit.auto_fixes = fixed
+        except Exception as e:
+            log.error(f"Automatic release fixes failed: {e}")
         try:
             result.release_fixes = run_fixes()
         except Exception as e:

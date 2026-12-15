@@ -123,7 +123,30 @@ to a show) and lists those on the Audit page, with an **unblock** action.
 - **After import:** the new file is audited like any new file (tracks set once per
   user). If it is wrong too, it is a finding again.
 
+## Fixing automatically (1.6.2)
+
+Per rule, **Wrong releases**: "list them on the Audit page for me to fix" (default) or
+"fix them automatically". With the automatic setting, after each nightly audit the new
+findings under that rule get exactly the steps of a confirmed fix (block the group for
+the title, blocklist the release, replace once a suitable release is found). Each file
+is fixed once; every change is in the action log and the nightly email ("Wrong
+releases fixed automatically"), and blocks can be removed on the Audit page.
+
 ## To verify while building (on zou, with your OK at each step)
+
+Live test 1 (2026-12-14, My Hero Academia S01E05):
+- Block: release profile "MediaDecay: block ADNSTREAM" (id 1) with the term
+  `/(-ADNSTREAM$|-ADNSTREAM[ .\[]|\[ADNSTREAM\])/i`, tag `md-block-adnstream` (id 1),
+  on My Hero Academia only. Not yet seen rejecting a release: the search offered none
+  from ADNSTREAM.
+- Blocklist: grab record 22005 marked failed; the ADN release is on Sonarr's blocklist.
+- Search: 159 releases (40 for S01E05). Correctly passed over: other episodes ("Episode
+  wasn't requested"), 0 seeders, over the size limit. "Existing file meets cutoff" was
+  rightly ignored. Chosen: `My Hero Academia S01E05 What I Can Do for Now 1080p CR WEB-DL
+  DUAL DDP2 0 H...` (The Pirate Bay, 1 seeder, 1.55 GB, 619 days old).
+- Replace: old file 27739 deleted, the release grabbed; in Sonarr's queue (client
+  delta). Import still to be seen. Not added: a minimum number of seeders (declined;
+  with 1 seeder the download may stall, and after 3 days the episode is searched again).
 
 1. Sonarr: tag-limited release profile rejects ADNSTREAM for My Hero Academia only.
 2. Sonarr: mark failed, delete, grab, import on one My Hero Academia episode first.

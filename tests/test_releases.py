@@ -407,3 +407,53 @@ def test_wrong_releases_grouped_for_the_page(apps, db):
     assert len(mha["files"]) == 2 and mha["files"][0]["signals"] == "audio fra"
     dub = next(e for e in entries if e["title"] == "Dub")
     assert dub["group"] is None and dub["part_id"] == "4", "wrong audio: per file"
+
+
+# --- automatic fixes ---
+
+def _rule(db, mode):
+    from mediadecay.models import AuditRule
+    with db.session_scope() as s:
+        r = AuditRule(scope="library", plex_library="Anime", audio_languages="jpn,eng",
+                      subtitle_language="eng", subtitles="always", subtitle_types="full,sdh",
+                      release_fixes=mode)
+        s.add(r)
+        s.flush()
+        return r.id
+
+
+def test_auto_fix_blocks_and_queues_under_an_automatic_rule(apps, db):
+    rid = _rule(db, "auto")
+    _audit_row(db, rule_id=rid)
+
+    done = releases.auto_fix()
+
+    assert done == [("My Hero Academia", "ADNSTREAM", 1)]
+    assert any(c[0] == "profile" for c in apps.calls), "blocked for the title"
+    with db.readonly_session() as s:
+        assert s.query(ReleaseFix).one().bad_languages == "fra"
+
+
+def test_auto_fix_leaves_listed_rules_alone(apps, db):
+    rid = _rule(db, "list")
+    _audit_row(db, rule_id=rid)
+
+    assert releases.auto_fix() == []
+    assert apps.calls == []
+
+
+def test_auto_fix_only_once_per_file(apps, db):
+    rid = _rule(db, "auto")
+    _audit_row(db, rule_id=rid)
+    releases.auto_fix()
+    apps.calls.clear()
+
+    assert releases.auto_fix() == []
+    assert apps.calls == []
+
+
+def test_auto_fixes_are_in_the_nightly_email():
+    report = audit.AuditReport(auto_fixes=[("My Hero Academia", "ADNSTREAM", 30)], audited=1)
+
+    assert any("fixed automatically" in line for line in audit.summary_lines(report))
+    assert any("My Hero Academia: ADNSTREAM (30 file(s))" in line for line in audit.summary_lines(report))

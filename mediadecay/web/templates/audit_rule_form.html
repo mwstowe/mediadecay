@@ -82,6 +82,14 @@
     Set the audio and subtitle tracks for every Plex user, once per file</label></p>
   <p><label><input type="checkbox" name="fetch_subtitles" {% if values.fetch_subtitles %}checked{% endif %}>
     Fetch missing subtitles through Plex (at most once a week per file)</label></p>
+  <p><label>Wrong releases (made for another market, or the wrong audio)<br>
+    <select name="release_fixes">
+      <option value="list" {% if values.release_fixes != "auto" %}selected{% endif %}>list them on the Audit page for me to fix</option>
+      <option value="auto" {% if values.release_fixes == "auto" %}selected{% endif %}>fix them automatically</option>
+    </select></label>
+    <br><small style="color:#aaa;">Fixing: block the release group for that title only, blocklist the exact release, and replace
+    the file once a suitable replacement is found (the file is deleted only then). Automatic fixes run after the nightly
+    audit; each is in the action log and the nightly email, and blocks can be removed on the Audit page.</small></p>
   <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label></p>
 
   <button type="submit" class="btn btn-primary">{{ "Save" if rule else "Create" }}</button>

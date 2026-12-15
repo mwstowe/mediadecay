@@ -338,3 +338,25 @@ def test_fixing_one_wrong_audio_file(db, client, fixer):
     from mediadecay.models import ReleaseFix
     with db.readonly_session() as s:
         assert s.query(ReleaseFix).one().want_languages == "jpn"
+
+
+def test_the_rule_form_offers_automatic_fixes(db, client):
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+    assert '<select name="release_fixes">' in page and "fix them automatically" in page
+
+    _post(client, "/audit/rules/new", **dict(GOOD, release_fixes="auto"))
+
+    assert _rules(db)[0].release_fixes == "auto"
+    assert "fixes wrong releases" in client.get("/audit").get_data(as_text=True)
+
+
+def test_new_rules_list_wrong_releases_by_default(db, client):
+    _post(client, "/audit/rules/new", **GOOD)
+
+    assert _rules(db)[0].release_fixes == "list"
+
+
+def test_release_fixes_value_is_checked(db, client):
+    r = _post(client, "/audit/rules/new", **dict(GOOD, release_fixes="sometimes"))
+
+    assert "Wrong releases: list them" in r.get_data(as_text=True) and _rules(db) == []

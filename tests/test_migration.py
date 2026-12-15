@@ -91,6 +91,7 @@ def test_upgrades_the_1_3_0_audit_tables(tmp_path, monkeypatch):
         assert "first_audited_at" not in _columns(db_path, "audit_rules")
         assert "preexisting" not in _columns(db_path, "audit_files")
         assert "settings" in _columns(db_path, "audit_selections")
+        assert "release_fixes" in _columns(db_path, "audit_rules")
     finally:
         db_mod._engine = None
         db_mod._SessionLocal = None

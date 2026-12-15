@@ -282,6 +282,8 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("Subtitles: off, always, or when_audio_differs")
     if s.get("if_no_preferred_audio") not in NO_PREFERRED_AUDIO:
         errors.append("If no preferred audio: report or accept")
+    if s.get("release_fixes", "list") not in ("list", "auto"):
+        errors.append("Wrong releases: list them, or fix them automatically")
     return errors
 
 
@@ -365,6 +367,7 @@ class AuditReport:
     attention: list = field(default_factory=list)        # (title, status, note), this run
     selections: list = field(default_factory=list)       # (title, what, user count)
     foreign: list = field(default_factory=list)          # (title, signals, source), this run
+    auto_fixes: list = field(default_factory=list)       # (title, group or file, files), this run
     subtitles_added: list = field(default_factory=list)  # titles
     searches: int = 0
     line_reads: int = 0
@@ -968,6 +971,9 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
         lines.append(f"Releases made for another market ({len(report.foreign)}), see the Audit page:")
         lines += _capped(report.foreign, lambda f: f"{f[0]}: {f[1]}" + (f" [{f[2]}]" if f[2] else ""),
                          bullet)
+    if report.auto_fixes:
+        lines.append(f"Wrong releases fixed automatically ({len(report.auto_fixes)}), see the Audit page:")
+        lines += _capped(report.auto_fixes, lambda f: f"{f[0]}: {f[1]} ({f[2]} file(s))", bullet)
     if report.users_without_token:
         lines.append(f"Users skipped, no Plex token: {', '.join(report.users_without_token)}")
     if report.errors:
