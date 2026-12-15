@@ -1,6 +1,6 @@
 # Audit, phase 3: what files really contain
 
-Status: draft spec for review (2026-12-14). Not built. Notes: audit-phase3-notes.md.
+Status: spec with decisions (2026-12-14); being built. Notes: audit-phase3-notes.md.
 
 Phases 1 and 2 trust the tags. Phase 3 checks the content: whether the file is whole,
 whether the audio is what its tag says, and whether there is text burned into the
@@ -72,16 +72,19 @@ language data. Not installed yet (decision 5).
 Broken files first (cheap, no new software), then the audio check (whisper is already
 here), then OCR (new software, the slowest).
 
-## Decisions to make
+## Decisions (2026-12-14)
 
-1. Broken files: delete and search even without a replacement found first (the file
-   is useless), or keep the phase 2 rule (replacement first)?
-2. "Truncated" as above: decode check at 95% plus "under half the show's typical
-   length, outside season 0"?
-3. Audio check of tagged tracks: how many a night (600 ≈ 30 minutes)?
-4. Correct the tag in the file after a confirmed mismatch, or only use the heard
-   language in MediaDecay?
-5. Install tesseract and tessdata_fast (English, French, Spanish, Portuguese, German,
-   Italian, Japanese) on zou for the OCR part?
-6. Burned-in subtitles in the wanted language (English): report only, or a finding to
-   replace (when the rule wants selectable subtitles)?
+1. Broken files: a **rule setting**: "replace only once a replacement is found"
+   (default) or "delete and search right away".
+2. "Truncated" as above (decode check near the end, or under half the show's typical
+   length outside season 0).
+3. Tagged audio checks: 600 tracks a night.
+4. A confirmed language is **written into the file** (mkvpropedit for MKV, the in-place
+   `mdhd` edit for MP4), for mismatched tags and for untagged tracks heard by whisper
+   (1.5.0). Logged; Plex re-reads the file afterwards.
+5. Install tesseract and its language data (in the Gentoo tree; stowe-verlay if a
+   piece is missing).
+6. Burned-in subtitles in the subtitle language are a finding to replace.
+
+Releases: 1.7.0 broken files; 1.7.1 tagged-audio check and tag correction; 1.8.0 text
+in the picture.
