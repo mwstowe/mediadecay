@@ -1,0 +1,87 @@
+# Audit, phase 3: what files really contain
+
+Status: draft spec for review (2026-12-14). Not built. Notes: audit-phase3-notes.md.
+
+Phases 1 and 2 trust the tags. Phase 3 checks the content: whether the file is whole,
+whether the audio is what its tag says, and whether there is text burned into the
+picture. Findings feed the phase 2 fix (block, blocklist, replace), per the rule's
+"Wrong releases" setting (list for me / fix automatically).
+
+## 1. Broken files
+
+Found on zou (read-only scan, 2026-12-14):
+
+| Kind | Files |
+|---|---|
+| unreadable (ffprobe fails, Plex shows no duration or streams) | Mr. Osomatsu S01E09, S01E10, S01E13; To Your Eternity S01E02; Penn & Teller: Fool Us S02E03 |
+| far too short (readable) | The Ancient Magus' Bride S01E11 and S01E24: 0.5 min (others 24); Mr. Osomatsu S01E01-06: ~2 min; My Hero Academia S03E01: 1.5 min |
+| short but probably fine | Monogatari specials (season 0, ~12 min); Pop Team Epic S01E01 (11.8 min); Connections S02E12 (21.8 of 43.7) |
+
+A file is **broken** when any of these hold:
+
+1. ffprobe can't read it, or it has no audio or no video stream;
+2. it is **truncated**: decoding fails or stops short when reading its last minute
+   (a quick check: decode 2 seconds at 95% of its length), or it is shorter than half
+   its show's typical episode length (the median of the other episodes), outside
+   season 0 (specials) and when the show's own typical length is at least 10 minutes.
+
+Each file is checked once (again when replaced). Cost: one ffprobe and a 2-second
+decode per file, about a second.
+
+**Fix:** blocklist the release (a bad download, not the group's fault: no block) and
+replace the file. An unreadable or truncated file has nothing worth keeping, so it is
+deleted and the episode searched even when no replacement is found in advance
+(decision 1).
+
+## 2. Audio that isn't what its tag says
+
+whisper.cpp (installed for 1.5.0) already identifies untagged audio. The same check
+on **tagged** tracks catches "tagged English, actually French" (phase 1 example c).
+
+- One 30-second clip per tagged track (~3 seconds). If whisper agrees with the tag, or
+  isn't sure, done. If it confidently hears another language, three more clips decide,
+  as for untagged audio.
+- Each track is checked once, at most N tracks a night (decision 3). The libraries have
+  about 9,000 episode files with about 12,000 audio tracks: ~10 hours at one clip
+  each, so a few weeks at 600 tracks a night.
+- A confirmed mismatch: the audit uses the language heard (like untagged audio), and
+  the file becomes a finding: wrong audio, or foreign-market when the heard language
+  is foreign. Optionally the tag in the file is corrected (decision 4; mkvpropedit or
+  the in-place MP4 edit tested earlier).
+
+## 3. Text burned into the picture
+
+Needs OCR: app-text/tesseract (5.5, in the Gentoo tree) with app-text/tessdata_fast
+language data. Not installed yet (decision 5).
+
+- **Burned-in subtitles:** 12 frames from the middle 80% of the file, the lower
+  quarter of each, read by tesseract. Text in at least 4 frames means burned-in
+  subtitles; their language is the one tesseract reads best (English, French,
+  Spanish, Portuguese, German, Italian, ...). Candidates seen: single-audio MP4 web
+  rips without subtitle tracks (Attack on Titan, Initial D, Slime).
+- **Credits in another language:** 6 frames from the last 2.5 minutes, whole frame.
+  Rick and Morty S08E09's end credits are in French ("Création accessoires" at 21:40);
+  white text on black is the easiest case.
+- Findings: burned-in subtitles or credits in a **foreign** language make the file a
+  foreign-market release (phase 2). Burned-in subtitles in the subtitle language
+  (English) can't be turned off: decision 6.
+- Cost: about 1-2 seconds a frame; once per file; at most N files a night.
+
+## Order of building
+
+Broken files first (cheap, no new software), then the audio check (whisper is already
+here), then OCR (new software, the slowest).
+
+## Decisions to make
+
+1. Broken files: delete and search even without a replacement found first (the file
+   is useless), or keep the phase 2 rule (replacement first)?
+2. "Truncated" as above: decode check at 95% plus "under half the show's typical
+   length, outside season 0"?
+3. Audio check of tagged tracks: how many a night (600 ≈ 30 minutes)?
+4. Correct the tag in the file after a confirmed mismatch, or only use the heard
+   language in MediaDecay?
+5. Install tesseract and tessdata_fast (English, French, Spanish, Portuguese, German,
+   Italian, Japanese) on zou for the OCR part?
+6. Burned-in subtitles in the wanted language (English): report only, or a finding to
+   replace (when the rule wants selectable subtitles)?
