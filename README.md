@@ -2,7 +2,7 @@
 
 <p align="center"><img src="https://raw.githubusercontent.com/mwstowe/mediadecay/master/MediaDecay.png" alt="MediaDecay" width="200"></p>
 
-Automated media lifecycle management for Plex. Manages deletion and relocation of media across Plex, Sonarr, Radarr, Medusa, and Ombi based on configurable rules.
+Automated media lifecycle management for Plex. Manages deletion and relocation of media across Plex, Sonarr, Radarr, Medusa, and Ombi based on configurable rules, and audits that media plays in the right language with the right subtitles.
 
 ## What It Does
 
@@ -14,7 +14,11 @@ Automated media lifecycle management for Plex. Manages deletion and relocation o
 - Detects orphaned media (exists in Plex but isn't managed by any app)
 - Removes empty Plex collections left behind after their members are deleted (optional)
 - Confirms with users via email before acting, with configurable grace periods and keep methods
-- Provides a web UI for browsing Plex libraries, managing rules, and running maintenance
+- Marks items waiting on a confirmation with a "Leaving Soon" poster banner (optional)
+- Audits language and subtitles: sets each user's tracks, fetches subtitles, fixes
+  language tags, finds broken files and releases made for another market, and has
+  them replaced (see [Audit](#audit))
+- Provides a web UI for browsing Plex libraries, managing removal and audit rules, and running maintenance
 - Reports space recovered after maintenance runs
 
 ## How Rules Work
@@ -34,11 +38,13 @@ If no rule matches, the default action is **keep**.
 
 ### Actions
 
-| Action | Description |
+| Rule action | Description |
 |--------|-------------|
-| **Keep** | Protect this media from broader delete/move rules |
-| **Delete** | Remove media when trigger conditions are met |
-| **Move** | Relocate media to a different library/manager when conditions are met |
+| **Keep** | Protect this media from broader rules |
+| **Manage** | Apply the rule's triggers |
+
+Each trigger of a Manage rule says what happens when it fires: **delete** the media,
+or **move** it to another library/manager.
 
 ### Triggers
 
@@ -50,7 +56,7 @@ Each rule has one or more triggers that determine *when* the action fires:
 | **After inactivity** | No one has watched anything in the show/movie for N days |
 | **After age** | N days have passed since the media was added to Plex |
 
-Each trigger independently specifies whether to act immediately or confirm first.
+Each trigger independently specifies its action (delete or move) and whether to act immediately or confirm first.
 
 ### Episode Handling (shows only, delete action)
 
@@ -78,7 +84,7 @@ Available keep methods (depends on trigger type):
 | Trigger Type | Valid keep methods |
 |-------------|-------------------|
 | After watched | Mark as unwatched, Snooze (reset timer), Disable trigger |
-| After inactivity | Start watching, Snooze, Disable trigger |
+| After inactivity | Start watching (any playback), Snooze, Disable trigger |
 | After age | Snooze, Disable trigger |
 
 Confirmation emails include clickable links and an explicit deletion date.
@@ -112,64 +118,99 @@ Safety features:
 
 ## Audit
 
-Audit rules check that media plays in the right language with the right
-subtitles. They are separate from removal rules, and set on the **Audit** page
-(library rules) or from **Browse** (show and movie rules). The most specific rule
-applies.
+Audit rules check that media plays in the right language with the right subtitles,
+and that the files themselves are sound. They are separate from removal rules: set
+library audit rules on the **Audit** page or from **Browse**, and show or movie audit
+rules from **Browse**. A show's or movie's own audit rule takes the place of its
+library's.
 
-Each rule says which audio languages are wanted, best first (up to three, picked
-from a list; "Original language" picks each title's own language, from Radarr,
-Sonarr, Medusa's production country, or TMDB if a `tmdb.api_key` is set), and what
-to do without them (report it as wrong audio, or accept another language). It says
-when subtitles must be on (never, always, or when the audio isn't in the
-subtitle language, otherwise off), in which language, and which kinds count, best
-first: `full`, `sdh`, `forced`. For example, `full, sdh` wants regular or SDH
-subtitles over forced "Signs & Songs" tracks, and `full, forced` prefers regular
-subtitles over forced ones. A track labelled forced that has as many lines as full
-subtitles counts as full (line counts are read with ffprobe). When only an unlisted
-kind is there, it is selected for now and replaced once proper subtitles turn up.
+### What a rule says
 
-What the audit does:
+- **Audio**: up to three choices, best first, picked from a list. "Original language"
+  is each title's own language, from Radarr, Sonarr, Medusa's production country, or
+  TMDB if `tmdb.api_key` is set. If none of them is in the file: report it as wrong
+  audio, or accept another language.
+- **Subtitles**: never (left alone), always, or only when the audio isn't in the
+  subtitle language (otherwise turned off); the subtitle language; and which kinds
+  count, best first: full, SDH, forced. For example `full, sdh` wants regular or SDH
+  subtitles over forced "Signs & Songs" tracks.
+- **What it does**: set tracks for every Plex user; fetch missing subtitles; and two
+  choices for files that need replacing:
+  - **Files that need replacing** (another market's release, wrong audio, burned-in
+    subtitles, broken): list them on the Audit page for you to fix (default), or fix
+    them automatically.
+  - **Broken files**: replace only once a replacement is found (default), or delete and
+    search right away.
 
-- **Sets the tracks** in Plex for every Plex user, on every file the rule covers:
-  once per file and user, so anyone can switch afterwards. A replaced or upgraded
-  file, or a user who joins later, gets them set once too. Changing a rule's audio
-  or subtitle settings sets them once more; other edits don't.
-- **Fetches missing subtitles** through Plex's subtitle search, if the rule
-  allows it: at most once a week per file and 50 searches a night.
-- **Reports** wrong audio, subtitles still missing, and untagged tracks on the
-  Audit page and in the nightly email.
-- **Finds wrong releases** (1.6.0): files made for another market (foreign audio
-  first, a foreign dub with its own forced subtitles, or only foreign subtitles) and
-  wrong-audio files, with the group and release name from Sonarr, Radarr or Medusa.
-  **Fix**, after a confirmation page, blocks the group for that title only (a
-  tag-limited release profile, or the Medusa show's ignored words), blocklists the
-  exact release, and replaces the file: it is deleted only once a suitable
-  replacement has been found. See docs/audit-phase2.md.
-- **Finds broken files** (1.7.0): unreadable, missing audio or video, damaged near the
-  end, or far shorter than the show's other episodes. Fixed like a wrong release (no
-  group block); per rule, a broken file is replaced once a replacement is found, or
-  deleted and searched for right away. See docs/audit-phase3.md.
-- **Checks tagged audio** (1.7.1), by listening to one clip per track, and writes the
-  language heard into the file when the tag is wrong or missing (mkvpropedit for MKV,
-  an in-place edit for MP4), logged in the action log and the nightly email.
-- **Reads text in the picture** (1.8.0, with tesseract): burned-in subtitles (a
-  finding to replace, even in your subtitle language) and end credits in another
-  language (a foreign-market release).
-- **Renames "TBA" files** (1.9.0): an episode file still named with a placeholder
-  title (TBA, TBD) is renamed by Sonarr (just that file) or Medusa (the show's
-  files, to its naming pattern) once the app knows the real title. A renamed or
-  moved file keeps the tracks set for each user; only a different size counts as a
-  new file.
+### What the audit does
 
-It reads the language tags on each track. Audio without a tag, or with a wrong one, is identified
-by listening, if whisper.cpp is installed (see
-docs/audit-phase1.md). It replaces media only through a confirmed Fix on the Audit page. It runs nightly, after
-the removal steps, on files that are new or changed (or whose rule changed). A
-The Maintenance page can run the audit alone (**Preview audit** / **Run audit**,
-without the removal rules); tick **Include files already audited** for a full audit
-of every covered file. It never resets tracks already set for a user. Users' tokens come from your Plex
-account automatically; tokens in the config take precedence.
+- **Sets the tracks** in Plex for every Plex user, once per file and user, so anyone
+  can switch afterwards. A replaced file, or a user who joins later, gets them set
+  once; changing a rule's audio or subtitle settings sets them once more; other edits
+  don't. A renamed or moved file (same size) keeps them.
+- **Fetches missing subtitles** through Plex's subtitle search, if the rule allows it:
+  at most once a week per file and 50 searches a night. When only an unlisted kind is
+  there (usually forced), it is selected for now and replaced once proper subtitles
+  turn up.
+- **Spots mislabelled forced subtitles**: a track flagged forced with as many lines as
+  full subtitles counts as full (line counts from the file's tags, or by reading the
+  subtitle tracks once).
+- **Identifies audio languages by listening** (whisper.cpp): untagged tracks, and a
+  check of tagged ones. A confirmed language is **written into the file** (mkvpropedit
+  for MKV, an in-place edit for MP4), logged, and Plex re-reads the file.
+- **Reads text in the picture** (tesseract): burned-in subtitles (a file to replace,
+  even in your subtitle language) and end credits in another language.
+- **Finds broken files**: unreadable, missing audio or video, damaged near the end, or
+  under half its show's usual episode length (specials excepted).
+- **Finds releases made for another market**: foreign audio first, a foreign dub with
+  its own forced subtitles, only foreign subtitles, or foreign credits. The Audit
+  page lists them with the release group and name from Sonarr, Radarr or Medusa.
+- **Fixes them** (Fix… on the Audit page, after a page listing every change; or
+  automatically, per rule): blocks the group for that title only (a tag-limited
+  release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
+  blocklists the exact release, and replaces the file. A file is deleted only once a
+  suitable replacement has been found, unless the rule says to delete broken files
+  right away. Releases marked as hardsubbed are skipped. Blocks can be removed on the
+  Audit page.
+- **Deletes a broken file you don't need**: "Delete file" under Needs attention
+  removes it through its app and stops the app fetching it again. Never automatic.
+- **Renames "TBA" files**: an episode file still named with a placeholder title is
+  renamed by Sonarr (that file) or Medusa (the show's files) once the app knows the
+  real title.
+- **Reports** what needs attention (wrong audio, subtitles still missing, untagged
+  audio, original language unknown, broken files) on the Audit page and in the
+  nightly email, with everything it changed.
+
+Each kind of check is done once per file and kept, so nights after the first are
+quick; a file is checked again when it changes (a different size). Per night: 100
+untagged files and 600 tagged tracks listened to, 200 files' subtitle lines counted,
+100 files' pictures read; the rest wait for the next night. Deleting an audit rule
+clears its findings but keeps what was measured about each file, so a rule covering
+the files later doesn't measure them again.
+
+### When it runs
+
+Nightly, as the last step of maintenance (after the removal rules, so nothing is
+audited and then deleted the same night), on files that are new or changed, whose
+rule changed, or that are due a step. The **Maintenance** page can also run the audit
+alone: **Preview audit** (changes nothing) or **Run audit**; tick **Include files
+already audited** for a full audit of every covered file. No audit ever resets tracks
+a user already has.
+
+### Optional tools
+
+The audit works without them and skips what they're needed for:
+
+| Tool | Used for | Gentoo |
+|---|---|---|
+| ffmpeg / ffprobe | line counts, broken files, audio clips, frames | media-video/ffmpeg |
+| mkvtoolnix | writing languages into MKV files | media-video/mkvtoolnix |
+| whisper.cpp + a multilingual model | listening for the audio language | app-accessibility/whisper-cpp, app-accessibility/whisper-cpp-model-base (stowe-verlay) |
+| tesseract + language data | text in the picture | app-text/tesseract, app-text/tessdata_fast (with `l10n_fr l10n_es l10n_pt l10n_de l10n_it l10n_ja`) |
+
+Users' Plex tokens come from your Plex account automatically; tokens in the config
+take precedence. See docs/audit-phase1.md, audit-phase2.md and audit-phase3.md for
+the details.
 
 ## Configuration
 
@@ -203,17 +244,30 @@ medusa:
 ombi:
   url: http://127.0.0.1:5000
   api_key: "YOUR_KEY"
+
+# Optional: TMDB, for audit rules asking for the original language of titles that
+# Radarr, Sonarr and Medusa's production country can't settle.
+tmdb:
+  api_key: "YOUR_TMDB_KEY"
+
+# Optional: audit settings (defaults shown).
+audit:
+  whisper_model: /usr/share/whisper.cpp/models/ggml-base.bin
+  whisper_threads: 4
 ```
 
 `user_emails` maps Plex usernames to email addresses for confirmation emails. Entries that aren't Plex users are still available as email destinations.
 
 #### User Tokens
 
-`user_tokens` provides per-user Plex tokens so MediaDecay can check watch status for individual users. Without a token for a user, it falls back to the admin token — which gives incorrect results.
+MediaDecay checks watch status, and sets audit tracks, as each Plex user. It gets
+shared and managed users' tokens from your Plex account automatically. `user_tokens`
+is only needed to override one; a token there wins. The server owner uses the main
+`token`. A user MediaDecay has no token for is never judged by the owner's history:
+"after watched" rules for that user delete nothing, and the maintenance report names
+the user and the rules; the audit skips the user and lists them in its report.
 
-The admin/server owner doesn't need an entry — the main `token` is used for them.
-
-To get a user's token:
+To get a user's token by hand:
 ```bash
 python3 -c "
 from plexapi.server import PlexServer
@@ -324,9 +378,12 @@ pointing `sync-uri` at the repo, then `emerge --sync stowe-verlay`.)
 sudo tee /etc/portage/package.accept_keywords/mediadecay >/dev/null <<'EOF'
 media-video/mediadecay ~amd64
 dev-python/PlexAPI ~amd64
+# optional, for the audit's listening check:
+app-accessibility/whisper-cpp ~amd64
+app-accessibility/whisper-cpp-model-base ~amd64
 EOF
 
-# 3. Install
+# 3. Install (the audit's optional tools are listed under Audit → Optional tools)
 sudo emerge -av media-video/mediadecay
 ```
 
@@ -360,10 +417,11 @@ Install the package and its dependencies, then set up the directories, config,
 and a service yourself.
 
 ```bash
-# 1. Install dependencies + MediaDecay (from a release tag or a checkout)
-pip install flask sqlalchemy pyyaml ruamel.yaml requests bcrypt plexapi cheroot
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.0.0
+# 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.9.4
 # (or, from a local checkout:  pip install .)
+# The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
+# your system's packages; see Audit -> Optional tools.
 
 # 2. Create the directories, owned by the user that owns your media
 sudo install -d -o MEDIAUSER -g MEDIAGROUP -m 0750 /var/lib/mediadecay /var/log/mediadecay
@@ -437,8 +495,8 @@ Access the web UI at `https://your-host:9393`.
 MediaDecay serves with [cheroot](https://cheroot.cherrypy.dev/), a
 production-grade pure-Python WSGI server, terminating TLS in-process when
 `web.ssl_cert`/`web.ssl_key` are set — no reverse proxy required. It runs as a
-single threaded process, which the scheduler and in-process maintenance lock
-depend on; do not run multiple instances against the same database.
+single process, which the scheduler and in-process maintenance lock
+depend on (it is threaded, but must stay one process); do not run multiple instances against the same database.
 
 For local development, `--dev` swaps cheroot for Flask's Werkzeug server
 (auto-reloader and debugger). Do not use `--dev` in production:
@@ -448,7 +506,9 @@ mediadecay-web --dev
 
 ### Manual Maintenance
 
-From the web UI: **Maintenance** → **Preview (Dry Run)** or **Run Now (Live)**.
+From the web UI: **Maintenance** → **Preview (Dry Run)** or **Run Now (Live)**: the
+whole nightly cycle, removal rules (which can delete media) and then the audit. Under
+**Audit only**, the audit runs by itself.
 
 From the command line (runs as whatever user owns the media/config — use
 `sudo -u` to match your runtime user):
@@ -462,18 +522,18 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Page | Purpose |
 |------|---------|
 | Dashboard | Summary stats, recent actions |
-| Browse | Navigate Plex libraries with thumbnails, watch status, manager info, existing rules |
-| Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
-| Rules | List/create/edit/delete rules with triggers |
-| Audit | Audit rules, and files whose audio or subtitles need attention |
+| Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
+| Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
+| Rules | List/create/edit/delete removal rules with triggers |
+| Audit | Audit rules; wrong releases with Fix…; blocks MediaDecay made, with Unblock; files that need attention, with Delete file for broken ones |
 | Orphans | Async scan for media in Plex not managed by any app |
-| Maintenance | Dry-run preview and live execution with space reporting |
+| Maintenance | Dry-run preview and live execution with space reporting; the audit alone (preview or run, optionally of every file) |
 | Log | Action history |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
 ### Immediate Actions
 
-From the Browse page, clicking "+" on an item opens the rule form with **Delete Now** and **Move Now** buttons. These execute immediately without creating a rule — useful for one-off cleanup.
+A title's page in Browse, and the removal rule form opened for it, have **Delete Now** and **Move Now** buttons. These execute immediately without creating a rule — useful for one-off cleanup.
 
 ### Pending Rules
 
