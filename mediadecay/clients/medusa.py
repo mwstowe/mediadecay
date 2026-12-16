@@ -224,7 +224,8 @@ def failed_search(show_slug: str, episode_slugs: list[str]):
     """Medusa's failed search: records each episode's current release as failed (so it
     isn't snatched again) and searches for another."""
     url, headers, verify = _base()
-    r = requests.post(f"{url}/api/v2/search/failed", headers=headers, verify=verify,
+    # Medusa's search handler only allows GET and PUT (POST gets 405).
+    r = requests.put(f"{url}/api/v2/search/failed", headers=headers, verify=verify,
                       json={"showSlug": show_slug, "episodes": list(episode_slugs)},
                       timeout=DEFAULT_TIMEOUT)
     _ok(r)
