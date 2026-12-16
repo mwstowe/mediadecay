@@ -14,13 +14,23 @@
   <button type="submit" class="btn btn-danger" onclick="return confirm('Run maintenance NOW? This will delete media per your rules.')">Run Now (Live)</button>
 </form>
 {% endif %}
-<span style="margin-left:2rem;">
-  <a href="{{ url_for('preview') }}?mode=audit_preview" class="btn btn-primary">Full audit (preview)</a>
-  <form method="post" action="{{ url_for('audit_full') }}" style="display:inline;margin-left:0.5rem;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="btn btn-accent" onclick="return confirm('Audit every file covered by an audit rule now? Tracks already set for a user are never reset.')">Full audit</button>
-  </form>
-</span>
+<p style="color:#aaa;font-size:0.85rem;margin:0.4rem 0 0;">Preview and Run Now do the whole nightly maintenance:
+removal rules (which can delete media), then the audit.</p>
+
+<h3 style="margin-top:1.2rem;">Audit only</h3>
+<form method="post" action="{{ url_for('audit_run') }}" style="margin:0;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" name="action" value="preview" class="btn btn-primary">Preview audit</button>
+  <button type="submit" name="action" value="run" class="btn btn-accent" style="margin-left:0.5rem;"
+    onclick="return confirm(this.form.full.checked
+      ? 'Audit every covered file now, including files already audited? Tracks already set for a user are never reset.'
+      : 'Audit new and changed files now (as the nightly run does)?')">Run audit</button>
+  <label style="margin-left:1rem;"><input type="checkbox" name="full" value="1"> Include files already audited</label>
+</form>
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;margin:0.4rem 0 0;">Without the box: only new and changed files, and
+what is due (subtitle searches, checks the nightly limits left for later), as each night. With it: every file an audit rule
+covers is checked against the rules again (a <em>full audit</em>); checks already done on an unchanged file (broken file,
+line counts, listening, picture) are reused, and tracks a user already has are never reset. Nothing is removed by this.</p>
 {% endmacro %}
 
 {% if running %}
@@ -48,8 +58,9 @@
 {{ buttons() }}
 
 {% elif audit_only and audit %}
-{% if audit.dry_run %}<p>Full audit preview — no changes made.</p>
-{% else %}<p style="color:#4caf50;font-weight:bold;">✓ Full audit done.</p>{% endif %}
+{% set kind = "Full audit" if audit.full else "Audit" %}
+{% if audit.dry_run %}<p>{{ kind }} preview — no changes made.</p>
+{% else %}<p style="color:#4caf50;font-weight:bold;">✓ {{ kind }} done.</p>{% endif %}
 {{ buttons() }}
 <div class="card" style="margin-top:1rem;"><pre style="white-space:pre-wrap;margin:0;">{{ audit_lines | join("\n") if audit_lines else "No files are covered by an audit rule." }}</pre></div>
 

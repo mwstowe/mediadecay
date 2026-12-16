@@ -204,27 +204,28 @@ def audit_calls(monkeypatch):
     return calls
 
 
-def test_maintenance_page_offers_full_audit(client):
+def test_maintenance_page_offers_the_audit_alone(client):
     page = client.get("/preview").get_data(as_text=True)
-    assert "Full audit" in page and "mode=audit_preview" in page
+    assert "Audit only" in page and "Preview audit" in page and "Run audit" in page
+    assert 'name="full"' in page and "Include files already audited" in page
+    assert "can delete media" in page, "says what Preview and Run Now include"
 
 
-def test_full_audit_runs_live_and_shows_the_result(client, audit_calls):
-    r = _post(client, "/audit/full")
+@pytest.mark.parametrize("action,full,expected", [
+    ("preview", None, (True, False)), ("preview", "1", (True, True)),
+    ("run", None, (False, False)), ("run", "1", (False, True)),
+])
+def test_audit_alone(client, audit_calls, action, full, expected):
+    fields = {"action": action, **({"full": full} if full else {})}
+    r = _post(client, "/audit/run", **fields)
     assert r.status_code == 200
     _wait_done(client)
 
-    assert audit_calls == [(False, True)]
+    assert audit_calls == [expected]
     page = client.get("/preview/results").get_data(as_text=True)
     assert "7 file(s) checked" in page and "Dubbed Thing" in page
-
-
-def test_full_audit_preview_changes_nothing(client, audit_calls):
-    client.get("/preview?mode=audit_preview")
-    _wait_done(client)
-
-    assert audit_calls == [(True, True)]
-    assert "Preview" in client.get("/preview/results").get_data(as_text=True)
+    kind = "Full audit" if full else "Audit"
+    assert (f"{kind} preview" if action == "preview" else f"{kind} done") in page
 
 
 # --- the action log ---

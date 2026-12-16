@@ -166,8 +166,9 @@ It reads the language tags on each track. Audio without a tag, or with a wrong o
 by listening, if whisper.cpp is installed (see
 docs/audit-phase1.md). It replaces media only through a confirmed Fix on the Audit page. It runs nightly, after
 the removal steps, on files that are new or changed (or whose rule changed). A
-**Full audit** of every covered file is on the Maintenance page, with a preview; it
-never resets tracks already set for a user. Users' tokens come from your Plex
+The Maintenance page can run the audit alone (**Preview audit** / **Run audit**,
+without the removal rules); tick **Include files already audited** for a full audit
+of every covered file. It never resets tracks already set for a user. Users' tokens come from your Plex
 account automatically; tokens in the config take precedence.
 
 ## Configuration

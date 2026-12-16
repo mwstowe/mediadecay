@@ -874,7 +874,7 @@ def create_app() -> Flask:
         with _task_lock:
             _task["running"] = False
 
-    def _run_audit_task(dry_run):
+    def _run_audit_task(dry_run, full):
         from mediadecay import audit as audit_mod
         from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
         if not acquire_maintenance_lock():
@@ -883,7 +883,7 @@ def create_app() -> Flask:
                 _task["running"] = False
             return
         try:
-            result = audit_mod.run_audit(dry_run=dry_run, full=True)
+            result = audit_mod.run_audit(dry_run=dry_run, full=full)
             with _task_lock:
                 _task["audit"] = result
         except Exception as e:
@@ -894,14 +894,14 @@ def create_app() -> Flask:
         with _task_lock:
             _task["running"] = False
 
-    def _start_task(mode):
+    def _start_task(mode, full=False):
         """Start a background task; returns False if one is already running."""
         with _task_lock:
             if _task["running"]:
                 return False
             _task.update(running=True, report=None, audit=None, error=None, mode=mode)
-        if mode in ("audit_full", "audit_preview"):
-            target, args = _run_audit_task, (mode == "audit_preview",)
+        if mode in ("audit_run", "audit_preview"):
+            target, args = _run_audit_task, (mode == "audit_preview", full)
         else:
             target, args = _run_task, (mode == "preview",)
         threading.Thread(target=target, args=args, daemon=True).start()
@@ -915,13 +915,16 @@ def create_app() -> Flask:
         from mediadecay import audit as audit_mod
         return render_template("preview.html", report=report, error=error, running=running,
                                ran=mode == "run", audit=audit_result,
-                               audit_only=mode in ("audit_full", "audit_preview"),
+                               audit_only=mode in ("audit_run", "audit_preview"),
                                audit_lines=audit_mod.summary_lines(audit_result))
 
-    @app.route("/audit/full", methods=["POST"])
+    @app.route("/audit/run", methods=["POST"])
     @login_required
-    def audit_full():
-        _start_task("audit_full")
+    def audit_run():
+        """The audit alone (no removal rules): a preview or a live run; with "full",
+        files already audited are included."""
+        mode = "audit_preview" if request.form.get("action") == "preview" else "audit_run"
+        _start_task(mode, full=bool(request.form.get("full")))
         return _preview_page(running=True)
 
     @app.route("/preview")
@@ -933,7 +936,7 @@ def create_app() -> Flask:
             has_result = _task["report"] is not None or _task["audit"] is not None
         if running:
             return _preview_page(running=True)
-        if mode in ("preview", "run", "audit_preview"):
+        if mode in ("preview", "run"):
             _start_task(mode)
             return _preview_page(running=True)
         if has_result:

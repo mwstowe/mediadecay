@@ -169,8 +169,11 @@ A user who joins later gets the selection set once on every file the rule covers
   night), and only files that are new or changed since they were last audited, plus
   files whose rule was created or edited since. A file is audited once and then left
   alone until something about it changes.
-- **Full audit, from the Maintenance page:** a "Full audit" option next to Preview and
-  Run Now audits every file covered by an enabled rule, new or not. It refreshes the
+- **From the Maintenance page (1.9.1):** "Audit only": Preview audit and Run audit
+  run the audit without the removal rules, as the nightly run does (new and changed
+  files, and what is due). With "Include files already audited" ticked it is a full
+  audit: every file covered by an enabled rule, new or not; checks already done on an
+  unchanged file are reused. It refreshes the
   results and fetches missing subtitles (within the per-night limit), but it does not
   reset selections: a file and user whose selection was already set once stays as the
   user left it. It can also run as a preview that changes nothing.
