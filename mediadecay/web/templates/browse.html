@@ -10,12 +10,17 @@
   <li style="margin:0.5rem 0;font-size:1.1rem;">
     {% if type == "show" %}📺{% elif type == "movie" %}🎬{% else %}📁{% endif %}
     <a href="{{ url_for('browse_library', library=name) }}">{{ name }}</a>
-    {% if lib_rules_map and name in lib_rules_map %}
-      {% for r in lib_rules_map[name] %}
-        — <a href="{{ url_for('rules_edit', rule_id=r.id) }}" class="btn btn-sm btn-primary">✎ {{ r.media_title or r.watched_by }}</a>
+    <span style="font-size:0.85rem;margin-left:0.6rem;">
+      <span class="kind-rule">Removal:</span>
+      {% for r in (lib_rules_map or {}).get(name, []) %}
+        <a href="{{ url_for('rules_edit', rule_id=r.id) }}" class="btn btn-sm btn-rule">✎ {{ r.media_title or r.watched_by }}</a>
       {% endfor %}
-    {% endif %}
-    — <a href="{{ url_for('rules_new') }}?scope=library&plex_library={{ name }}" class="btn btn-sm btn-primary" style="opacity:0.6;">+</a>
+      <a href="{{ url_for('rules_new') }}?scope=library&plex_library={{ name }}" class="btn btn-sm btn-rule btn-new" title="New removal rule for this library">+</a>
+      <span class="kind-audit" style="margin-left:0.6rem;">Audit:</span>
+      {% set a = (lib_audit_map or {}).get(name) %}
+      {% if a %}<a href="{{ url_for('audit_rule_edit', rule_id=a.id) }}" class="btn btn-sm btn-audit">✎ audit</a>
+      {% else %}<a href="{{ url_for('audit_rule_new') }}?scope=library&plex_library={{ name | urlencode }}" class="btn btn-sm btn-audit btn-new" title="New audit rule for this library">+</a>{% endif %}
+    </span>
   </li>
 {% endfor %}
 </ul>
@@ -25,17 +30,19 @@
 <h2>{{ library }}</h2>
 <p>
   <a href="{{ url_for('browse') }}">← Back to libraries</a>
-  {% if lib_rules %}
-    | Library rules:
+  | <span class="kind-rule">Removal rules:</span>
     {% for r in lib_rules %}
-      <a href="{{ url_for('rules_edit', rule_id=r.id) }}" class="btn btn-sm btn-primary">{{ r.action }} ({{ r.watched_by }})</a>
+      <a href="{{ url_for('rules_edit', rule_id=r.id) }}" class="btn btn-sm btn-rule">✎ {{ r.action }} ({{ r.watched_by }})</a>
     {% endfor %}
-  {% endif %}
-  | <a href="{{ url_for('rules_new') }}?scope=library&plex_library={{ library }}" class="btn btn-sm btn-primary">+ Library Rule</a>
-  <a href="{{ url_for('audit_rule_new') }}?scope=library&plex_library={{ library | urlencode }}" class="btn btn-sm">+ Library Audit</a>
+    <a href="{{ url_for('rules_new') }}?scope=library&plex_library={{ library }}" class="btn btn-sm btn-rule btn-new">+ Library Rule</a>
+  | <span class="kind-audit">Audit rule:</span>
+    {% if lib_audit %}<a href="{{ url_for('audit_rule_edit', rule_id=lib_audit.id) }}" class="btn btn-sm btn-audit">✎ Library Audit</a>
+    {% else %}<a href="{{ url_for('audit_rule_new') }}?scope=library&plex_library={{ library | urlencode }}" class="btn btn-sm btn-audit btn-new">+ Library Audit</a>{% endif %}
 </p>
+<p style="color:#aaa;font-size:0.8rem;margin-top:-0.4rem;"><span class="kind-rule">■</span> removal rules (when media is deleted or moved) ·
+<span class="kind-audit">■</span> audit rules (language, subtitles, wrong releases). A show's own rule takes the place of the library's.</p>
 <table>
-  <tr><th></th><th class="sortable">Title</th><th class="sortable">Year</th><th class="sortable">Managed By</th><th class="sortable">Status</th><th class="sortable">Last Activity</th><th>Rule</th></tr>
+  <tr><th></th><th class="sortable">Title</th><th class="sortable">Year</th><th class="sortable">Managed By</th><th class="sortable">Status</th><th class="sortable">Last Activity</th><th class="kind-rule">Removal</th><th class="kind-audit">Audit</th></tr>
   {% for item in items %}
   <tr>
     <td><img src="{{ url_for('plex_thumb', path=item.thumb) }}" style="height:40px;border-radius:4px;" alt="" loading="lazy"></td>
@@ -51,14 +58,18 @@
     <td>{% if item.ended == true %}Ended{% elif item.ended == false %}Continuing{% else %}—{% endif %}</td>
     <td>{{ item.viewed_at }}</td>
     <td>
+      {% set kind = "movie" if item.type == "movie" else "show" %}
       {% if rules_by_key and item.rating_key | string in rules_by_key %}
-        {% set r = rules_by_key[item.rating_key | string] %}
-        <a href="{{ url_for('rules_edit', rule_id=r.id) }}" class="btn btn-sm btn-primary">✎</a>
-      {% endif %}
-      {% if item.type == "show" %}
-        <a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title }}&type=show" class="btn btn-sm btn-primary" style="opacity:0.6;">+</a>
+        <a href="{{ url_for('rules_edit', rule_id=rules_by_key[item.rating_key | string].id) }}" class="btn btn-sm btn-rule" title="Edit this title's removal rule">✎</a>
       {% else %}
-        <a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title }}&type=movie" class="btn btn-sm btn-primary" style="opacity:0.6;">+</a>
+        <a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}&type={{ kind }}" class="btn btn-sm btn-rule btn-new" title="New removal rule for this title">+</a>
+      {% endif %}
+    </td>
+    <td>
+      {% if audits_by_key and item.rating_key | string in audits_by_key %}
+        <a href="{{ url_for('audit_rule_edit', rule_id=audits_by_key[item.rating_key | string].id) }}" class="btn btn-sm btn-audit" title="Edit this title's audit rule">✎</a>
+      {% else %}
+        <a href="{{ url_for('audit_rule_new') }}?scope={{ kind }}&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}" class="btn btn-sm btn-audit btn-new" title="New audit rule for this title">+</a>
       {% endif %}
     </td>
   </tr>
@@ -74,8 +85,10 @@
     <p style="margin:0.3rem 0;">
       <a href="{{ url_for('browse_library', library=library) }}">← Back to {{ library }}</a>
       | Rating Key: <code>{{ item.rating_key }}</code>
-      | <a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title }}" class="btn btn-sm btn-primary">+ Show Rule</a>
-      <a href="{{ url_for('audit_rule_new') }}?scope={{ 'movie' if item.type == 'movie' else 'show' }}&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}" class="btn btn-sm">+ Audit Rule</a>
+      | {% if item_rule %}<a href="{{ url_for('rules_edit', rule_id=item_rule.id) }}" class="btn btn-sm btn-rule">✎ Removal Rule</a>
+        {% else %}<a href="{{ url_for('rules_new') }}?scope=show&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}" class="btn btn-sm btn-rule btn-new">+ Removal Rule</a>{% endif %}
+      {% if item_audit %}<a href="{{ url_for('audit_rule_edit', rule_id=item_audit.id) }}" class="btn btn-sm btn-audit">✎ Audit Rule</a>
+        {% else %}<a href="{{ url_for('audit_rule_new') }}?scope={{ 'movie' if item.type == 'movie' else 'show' }}&plex_rating_key={{ item.rating_key }}&media_title={{ item.title | urlencode }}" class="btn btn-sm btn-audit btn-new">+ Audit Rule</a>{% endif %}
     </p>
   </div>
 </div>

@@ -509,3 +509,41 @@ def test_replacements_with_burned_in_subtitles_are_skipped():
     offered = [R("Show.S01E01.1080p.HC.WEB-DL-GRP"), R("Show.S01E01.HardSub.720p-X"), R("Show.S01E01.1080p-GOOD")]
 
     assert releases._candidate(offered, fix)["title"] == "Show.S01E01.1080p-GOOD"
+
+
+# --- discarding a broken file ---
+
+def test_discard_sonarr(apps, db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(arr, "_call", lambda app, m, path, **kw: calls.append((app, m, path, kw.get("json"))))
+    row = _audit_row(db, status="broken", foreign=None, note="only 2.1 min, the show's episodes are 24")
+    releases.queue_fix(row, want_languages=["jpn"])
+
+    assert releases.discard(row) == "file deleted in Sonarr, episode unmonitored"
+
+    assert ("delete_file", "sonarr", 501) in apps.calls
+    assert ("sonarr", "put", "episode/monitor", {"episodeIds": [9005], "monitored": False}) in calls
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).count() == 0
+        assert s.query(ReleaseFix).one().state == "done"
+        assert s.query(ActionLog).filter_by(action_taken="audit_discard").count() == 1
+
+
+def test_discard_medusa_refreshes_then_ignores(apps, db, monkeypatch, tmp_path):
+    clip = tmp_path / "Mr. Osomatsu - 1x01.mkv"
+    clip.write_bytes(b"x")
+    order = []
+    monkeypatch.setattr(medusa, "refresh_show", lambda slug: order.append("refresh"))
+    monkeypatch.setattr(medusa, "ignore_episode", lambda slug, s, e: order.append(("ignore", s, e)))
+    row = _audit_row(db, status="broken", foreign=None, source_app="medusa", source_title_id="tvdb1",
+                     source_episodes=json.dumps(["s01e01"]), file_path=str(clip))
+
+    releases.discard(row)
+
+    assert not clip.exists() and order == ["refresh", ("ignore", 1, 1)]
+
+
+def test_discard_refuses_unmanaged_files(apps, db):
+    row = _audit_row(db, status="broken", foreign=None, source_app=None)
+    with pytest.raises(RuntimeError):
+        releases.discard(row)

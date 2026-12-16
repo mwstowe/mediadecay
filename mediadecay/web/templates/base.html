@@ -23,6 +23,11 @@ th { background: #0f2a30; }
 .btn-primary { background: #227885; } .btn-primary:hover { background: #2b93a3; }
 .btn-accent { background: #f6c270; color: #12333a; } .btn-accent:hover { background: #f8ce8a; }
 .btn-danger { background: #922; } .btn-danger:hover { background: #b33; }
+/* Removal rules and audit rules, everywhere they appear. */
+.btn-rule { background: #227885; } .btn-rule:hover { background: #2b93a3; }
+.btn-audit { background: #6b4fa3; } .btn-audit:hover { background: #8064bb; }
+.btn-new { opacity: 0.65; } .btn-new:hover { opacity: 1; }
+.kind-rule { color: #5cc3d1; } .kind-audit { color: #b49be0; }
 .btn-sm { padding: 0.2rem 0.6rem; font-size: 0.8rem; }
 form label { display: block; margin: 0.5rem 0 0.2rem; font-weight: 500; }
 form input, form select { padding: 0.4rem; background: #0f2a30; border: 1px solid #1e4a52; color: #eee; border-radius: 4px; width: 100%; max-width: 400px; }
@@ -63,8 +68,8 @@ document.addEventListener('click', function(e) {
     <a href="{{ url_for('dashboard') }}">Dashboard</a>
     <a href="{{ url_for('browse') }}">Browse</a>
     <a href="{{ url_for('browse_wanted') }}">Wanted</a>
-    <a href="{{ url_for('rules_list') }}">Rules</a>
-    <a href="{{ url_for('audit_page') }}">Audit</a>
+    <a href="{{ url_for('rules_list') }}" class="kind-rule">Rules</a>
+    <a href="{{ url_for('audit_page') }}" class="kind-audit">Audit</a>
     <a href="{{ url_for('orphans') }}">Orphans</a>
     <a href="{{ url_for('action_log') }}">Log</a>
     <a href="{{ url_for('preview') }}">Maintenance</a>

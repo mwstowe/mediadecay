@@ -565,3 +565,49 @@ def auto_fix() -> list[tuple]:
                  f"{len(ids)} file(s)")
     return done
 
+
+
+# --- discarding a file nobody needs (a broken clip) ---
+
+def discard(audit_file) -> str:
+    """Delete one file through its managing app and stop the app fetching it again
+    (Sonarr: unmonitor the episode; Radarr: unmonitor the movie; Medusa: delete the
+    file, then set the episode to Ignored). Only managed files. Returns what was done."""
+    app, title = audit_file.source_app, audit_file.source_title or audit_file.title
+    eps = json.loads(audit_file.source_episodes or "[]")
+    if app == "sonarr":
+        if any(str(f["id"]) == audit_file.source_file_id for f in arr.files(app, int(audit_file.source_title_id))):
+            arr.delete_file(app, int(audit_file.source_file_id))
+        if eps:
+            arr._call(app, "put", "episode/monitor", json={"episodeIds": eps, "monitored": False})
+        done = "file deleted in Sonarr, episode unmonitored"
+    elif app == "radarr":
+        if any(str(f["id"]) == audit_file.source_file_id for f in arr.files(app, int(audit_file.source_title_id))):
+            arr.delete_file(app, int(audit_file.source_file_id))
+        arr._call(app, "put", "movie/editor", json={"movieIds": [int(audit_file.source_title_id)],
+                                                      "monitored": False})
+        done = "file deleted in Radarr, movie unmonitored"
+    elif app == "medusa":
+        if audit_file.file_path and os.path.exists(audit_file.file_path):
+            os.remove(audit_file.file_path)
+        try:  # as engine.execute_deletions: refresh first, then Ignored (a refresh resets it)
+            medusa.refresh_show(audit_file.source_title_id)
+        except Exception as e:
+            log.info(f"Medusa refresh after discarding {audit_file.title}: {e}")
+        for slug in eps:
+            m = re.fullmatch(r"s(\d+)e(\d+)", slug or "")
+            if m:
+                medusa.ignore_episode(audit_file.source_title_id, int(m.group(1)), int(m.group(2)))
+        done = "file deleted, episode set to Ignored in Medusa"
+    else:
+        raise RuntimeError("not managed by Sonarr, Radarr or Medusa; delete it by hand")
+    from mediadecay.models import AuditFile
+    with session_scope() as s:
+        s.query(AuditFile).filter(AuditFile.part_id == audit_file.part_id).delete()
+        for fix in s.query(ReleaseFix).filter(ReleaseFix.part_id == audit_file.part_id,
+                                              ReleaseFix.state.in_(("queued", "waiting", "grabbed", "searching"))):
+            fix.state, fix.note = "done", "file discarded instead"
+        s.add(ActionLog(media_title=audit_file.title, action_taken="audit_discard",
+                        details=json.dumps({"app": app, "show": title, "file": audit_file.file_path,
+                                            "reason": audit_file.note})))
+    return done

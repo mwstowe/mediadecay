@@ -33,6 +33,7 @@ _ACTION_STYLES = {
     "rule_retired": ("Rule retired", "tag-muted"),
     "audit_selection": ("Audit: tracks selected", "tag-keep"),
     "audit_subtitles_added": ("Audit: subtitles added", "tag-keep"),
+    "audit_discard": ("Audit: broken file deleted", "tag-delete"),
     "rule_orphaned": ("Rule retired (target gone)", "tag-muted"),
     "keep": ("Keep", "tag-keep"),
     "orphan": ("Orphan", "tag-orphan"),
@@ -724,6 +725,30 @@ def create_app() -> Flask:
         finally:
             release_maintenance_lock()
 
+    @app.route("/audit/files/<part_id>/discard", methods=["POST"])
+    @login_required
+    def audit_file_discard(part_id):
+        """Delete a broken file nobody needs (after the browser's confirmation)."""
+        from mediadecay import releases
+        from mediadecay.models import AuditFile
+        db = get_session()
+        try:
+            row = db.query(AuditFile).filter(AuditFile.part_id == part_id).one_or_none()
+            if row is not None:
+                db.expunge(row)
+        finally:
+            db.close()
+        if row is None or row.status != "broken":
+            flash("Only a file the audit found broken can be deleted here.", "error")
+            return redirect(url_for("audit_page"))
+        try:
+            done = releases.discard(row)
+            flash(f"{row.title}: {done}.", "info")
+        except Exception as e:
+            log.warning(f"Discarding {row.title}: {e}")
+            flash(f"Could not delete {row.title}: {e}", "error")
+        return redirect(url_for("audit_page", status=request.form.get("status") or None))
+
     @app.route("/audit/releases/blocks/<int:block_id>/remove", methods=["POST"])
     @login_required
     def audit_release_unblock(block_id):
@@ -978,13 +1003,16 @@ def create_app() -> Flask:
             flash(f"Could not reach Plex: {e}", "error")
             return render_template("browse.html", libraries=[], items=None, item=None, children=None,
                                    lib_rules_map={})
+        from mediadecay.models import AuditRule
         db = get_session()
         lib_rules_map = {}
         for r in db.query(Rule).filter(Rule.scope == "library", Rule.enabled == True).all():
             lib_rules_map.setdefault(r.plex_library, []).append(r)
+        lib_audit_map = {r.plex_library: r for r in
+                         db.query(AuditRule).filter(AuditRule.scope == "library").all()}
         db.close()
         return render_template("browse.html", libraries=libraries, items=None, item=None, children=None,
-                               lib_rules_map=lib_rules_map)
+                               lib_rules_map=lib_rules_map, lib_audit_map=lib_audit_map)
 
     @app.route("/browse/<library>")
     @login_required
@@ -1022,13 +1050,19 @@ def create_app() -> Flask:
                 "managers": ", ".join(mgr["managers"]) if mgr else "—",
                 "ended": mgr["ended"] if mgr else None,
             })
+        from mediadecay.models import AuditRule
         db = get_session()
         rules_by_key = {r.plex_rating_key: r for r in db.query(Rule).filter(Rule.scope == "show", Rule.enabled == True).all()}
         lib_rules = db.query(Rule).filter(Rule.scope == "library", Rule.plex_library == library, Rule.enabled == True).all()
+        audits_by_key = {str(r.plex_rating_key): r for r in db.query(AuditRule).filter(
+            AuditRule.scope.in_(("show", "movie"))).all()}
+        lib_audit = db.query(AuditRule).filter(AuditRule.scope == "library",
+                                               AuditRule.plex_library == library).first()
         db.close()
         return render_template("browse.html", libraries=None, items=items_data,
                                library=library, item=None, children=None,
-                               rules_by_key=rules_by_key, lib_rules=lib_rules)
+                               rules_by_key=rules_by_key, lib_rules=lib_rules,
+                               audits_by_key=audits_by_key, lib_audit=lib_audit)
 
     @app.route("/browse/<library>/<int:rating_key>")
     @login_required
@@ -1061,9 +1095,17 @@ def create_app() -> Flask:
             move_destinations = plex_client.get_move_destinations()
         except Exception:
             move_destinations = []
+        from mediadecay.models import AuditRule
+        db = get_session()
+        item_rule = db.query(Rule).filter(Rule.scope == "show", Rule.enabled == True,
+                                          Rule.plex_rating_key == str(rating_key)).first()
+        item_audit = db.query(AuditRule).filter(AuditRule.scope.in_(("show", "movie")),
+                                                AuditRule.plex_rating_key == str(rating_key)).first()
+        db.close()
         return render_template("browse.html", libraries=None, items=None,
                                library=library, item=item_data, children=children,
-                               move_destinations=move_destinations)
+                               move_destinations=move_destinations,
+                               item_rule=item_rule, item_audit=item_audit)
 
     @app.route("/browse/<library>/<int:rating_key>/delete", methods=["POST"])
     @login_required

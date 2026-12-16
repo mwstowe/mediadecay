@@ -369,3 +369,41 @@ def test_the_rule_form_has_the_broken_files_setting(db, client):
 
     _post(client, "/audit/rules/new", **dict(GOOD, broken_files="delete_now"))
     assert _rules(db)[0].broken_files == "delete_now"
+
+
+# --- Browse and discarding ---
+
+def test_browse_library_shows_removal_and_audit_for_each_title(db, client, monkeypatch):
+    from types import SimpleNamespace
+    from mediadecay.clients import plex as plex_client
+    show = SimpleNamespace(title="Frieren", ratingKey=500, type="show", year=2023, thumb="/t", lastViewedAt=None)
+    monkeypatch.setattr(plex_client, "get_library_items", lambda name: [show])
+    monkeypatch.setattr(plex_client, "get_manager_info", lambda: {})
+    monkeypatch.setattr(plex_client, "get_file_paths", lambda item: [])
+    with db.session_scope() as s:
+        s.add(AuditRule(scope="show", plex_rating_key="500", media_title="Frieren", audio_languages="jpn",
+                        subtitle_language="eng", subtitles="always", subtitle_types="full"))
+
+    page = client.get("/browse/Anime").get_data(as_text=True)
+
+    assert 'class="kind-rule">Removal</th>' in page and 'class="kind-audit">Audit</th>' in page
+    assert "+ Library Rule" in page and "+ Library Audit" in page
+    assert "Edit this title's audit rule" in page and "New removal rule for this title" in page
+
+
+def test_a_broken_file_can_be_deleted_from_needs_attention(db, client, monkeypatch):
+    from mediadecay import releases
+    done = []
+    monkeypatch.setattr(releases, "discard", lambda row: done.append(row.part_id) or "file deleted in Sonarr, episode unmonitored")
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="9", rating_key="9", title="Mr. Osomatsu - S01E01", status="broken",
+                        note="only 2.1 min, the show's episodes are 24", source_app="sonarr",
+                        source_title_id="5", source_file_id="50"))
+        s.add(AuditFile(part_id="8", rating_key="8", title="Other", status="wrong_audio", source_app="sonarr"))
+
+    page = client.get("/audit").get_data(as_text=True)
+    assert page.count(">Delete file</button>") == 1, "only for broken files"
+
+    _post(client, "/audit/files/8/discard")
+    _post(client, "/audit/files/9/discard")
+    assert done == ["9"]
