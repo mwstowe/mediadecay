@@ -165,3 +165,13 @@ phase 3 (audit-phase3-notes.md).
 4. Signals 1-3 define a foreign-market release; a fix replaces the file, marks the
    release never to be fetched again, and blocks the source.
 5. Per-file fixes for wrong audio not tied to a group are part of phase 2.
+
+## Medusa: no failed searches (1.9.6)
+
+Medusa's failed (and forced) searches skip the "is this episode wanted?" check for every
+show in the search results (`should_replace(..., force=True)` in medusa/common.py). On
+2026-12-16 the failed searches for Mr. Osomatsu got recent Daily Show releases from the
+indexer and snatched 60 Ignored Daily Show episodes. Medusa fixes now set the episode to
+Wanted (v1 `episode.setstatus`; the v2 PATCH doesn't change status) and start a backlog
+search for it, which keeps the check. Medusa then can't record the exact release as
+failed; the per-show block on the group (ignored words) still keeps it out.

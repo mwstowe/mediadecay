@@ -164,7 +164,8 @@ def apps(db, monkeypatch):
         state.shows[0]["config"]["release"]["ignoredWords"] = list(words)
         call("ignored_words", slug, tuple(words))
     monkeypatch.setattr(medusa, "set_ignored_words", set_words)
-    monkeypatch.setattr(medusa, "failed_search", lambda slug, eps: call("failed_search", slug, tuple(eps)))
+    monkeypatch.setattr(medusa, "set_episode_status", lambda slug, s, e, st: call("status", slug, s, e, st))
+    monkeypatch.setattr(medusa, "backlog_search", lambda slug, eps: call("backlog", slug, tuple(eps)))
     return state
 
 
@@ -372,7 +373,7 @@ def test_a_file_already_replaced_is_not_deleted(apps, db):
         assert s.get(ReleaseFix, fid).state == "done"
 
 
-def test_medusa_fix_marks_failed_and_waits_for_the_new_release(apps, db):
+def test_medusa_fix_sets_wanted_and_backlog_searches(apps, db):
     row = _audit_row(db, part_id="2", source_app="medusa", source_title_id="tvdb275274",
                      source_title="Rick and Morty", source_file_id="s08e09",
                      source_episodes=json.dumps(["s08e09"]), file_path="/tv/Rick and Morty/8x09.mkv",
@@ -381,7 +382,8 @@ def test_medusa_fix_marks_failed_and_waits_for_the_new_release(apps, db):
     fid = releases.queue_fix(row, bad_languages=["fra"])
 
     releases.run_fixes()
-    assert ("failed_search", "tvdb275274", ("s08e09",)) in apps.calls
+    assert apps.calls[-2:] == [("status", "tvdb275274", 8, 9, "wanted"), ("backlog", "tvdb275274", ("s08e09",))]
+    assert not any(c[0] == "failed_search" for c in apps.calls)
 
     apps.medusa_eps["tvdb275274"][0]["release"] = {"name": "Rick.and.Morty.S08E09.1080p.WEB-GOOD"}
     releases.run_fixes()

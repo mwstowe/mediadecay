@@ -168,7 +168,9 @@ library's.
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
-  blocklists the exact release, and replaces the file. A file is deleted only once a
+  blocklists the exact release (Sonarr/Radarr), and replaces the file (Medusa: the
+  episode is set to Wanted and searched like its backlog, never with its failed
+  search, which snatches other shows' Ignored episodes). A file is deleted only once a
   suitable replacement has been found, unless the rule says to delete broken files
   right away. Releases marked as hardsubbed are skipped. Blocks can be removed on the
   Audit page.

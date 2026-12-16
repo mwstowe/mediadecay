@@ -108,6 +108,7 @@ def ignore_episode(show_slug: str, season: int, episode: int):
         timeout=DEFAULT_TIMEOUT,
     )
     _ok(r)
+    set_episode_status(show_slug, season, episode, "ignored")  # the PATCH may not set it
 
 
 def refresh_show(show_slug: str):
@@ -228,12 +229,30 @@ def rename_show(show_slug: str):
     _ok(r)
 
 
-def failed_search(show_slug: str, episode_slugs: list[str]):
-    """Medusa's failed search: records each episode's current release as failed (so it
-    isn't snatched again) and searches for another."""
+def set_episode_status(show_slug: str, season: int, episode: int, status: str):
+    """Set an episode's status ("wanted", "ignored", ...) through the v1 API: the v2
+    PATCH doesn't change status. force=1 also changes a Downloaded episode."""
+    url, _headers, verify = _base()
+    cfg = get_config()["medusa"]
+    r = requests.get(f"{url}/api/v1/{cfg['api_key']}/", verify=verify, timeout=DEFAULT_TIMEOUT,
+                     params={"cmd": "episode.setstatus", "tvdbid": show_slug.replace("tvdb", ""),
+                             "season": season, "episode": episode, "status": status, "force": 1})
+    _ok(r)
+    if (r.json() or {}).get("result") != "success":
+        raise RuntimeError(f"Medusa refused status {status} for {show_slug} "
+                           f"s{season:02d}e{episode:02d}: {r.text[:200]}")
+
+
+def backlog_search(show_slug: str, episode_slugs: list[str]):
+    """Search for these episodes the way Medusa's backlog does.
+
+    Not Medusa's failed or forced search: those skip the "is this episode wanted?"
+    check for every show the search results include, so Ignored episodes of other
+    shows get snatched (2026-12-16: 60 Daily Show episodes during a search for
+    Mr. Osomatsu). A backlog search keeps the check."""
     url, headers, verify = _base()
     # Medusa's search handler only allows GET and PUT (POST gets 405).
-    r = requests.put(f"{url}/api/v2/search/failed", headers=headers, verify=verify,
-                      json={"showSlug": show_slug, "episodes": list(episode_slugs)},
-                      timeout=DEFAULT_TIMEOUT)
+    r = requests.put(f"{url}/api/v2/search/backlog", headers=headers, verify=verify,
+                     json={"showSlug": show_slug, "episodes": list(episode_slugs)},
+                     timeout=DEFAULT_TIMEOUT)
     _ok(r)
