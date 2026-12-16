@@ -20,8 +20,11 @@ from mediadecay.models import ActionLog, ReleaseBlock, ReleaseFix
 
 log = logging.getLogger(__name__)
 
-RETRY_AFTER = timedelta(days=7)       # nothing found: look again
-GRAB_PATIENCE = timedelta(days=3)     # grabbed but not imported: search again
+# Waits are a little under whole days: fixes run with the nightly maintenance, and a
+# wait of exactly N days set at 03:00:30 would miss the run N nights later.
+RETRY_AFTER = timedelta(days=6, hours=20)    # nothing found: look again
+GRAB_PATIENCE = timedelta(days=2, hours=20)  # grabbed but not imported: search again
+ERROR_RETRY = timedelta(hours=20)            # an error: the next night
 PROFILE_PREFIX = "MediaDecay: block "
 TAG_PREFIX = "md-block-"
 # Rejections an interactive search gives every same-quality release while the old file
@@ -417,7 +420,10 @@ def _step_medusa(fix, now, budget):
 
 
 def run_fixes(limit: int = 200, only: list[int] | None = None) -> dict:
-    """Work through queued fixes: at most `limit` searches. Returns counts by state."""
+    """Work through queued fixes: at most `limit` searches. Returns counts by state.
+
+    `only`: the fixes just confirmed on the Audit page. They run now, even when they
+    were waiting (for a retry after an error, or a week after nothing was found)."""
     now = _utcnow_naive()
     with readonly_session() as s:
         q = s.query(ReleaseFix).filter(ReleaseFix.state.in_(("queued", "waiting", "grabbed",
@@ -428,14 +434,14 @@ def run_fixes(limit: int = 200, only: list[int] | None = None) -> dict:
         s.expunge_all()
     budget = limit
     for fix in fixes:
-        if fix.state == "waiting" and fix.next_try_at and fix.next_try_at > now:
+        if fix.state == "waiting" and fix.next_try_at and fix.next_try_at > now and not only:
             continue
         try:
             step = _step_medusa if fix.app == "medusa" else _step_arr
             budget -= step(fix, now, budget)
         except Exception as e:
             log.warning(f"Release fix {fix.id} ({fix.title}): {e}")
-            _note(fix.id, note=f"error: {e}", next_try_at=now + timedelta(days=1),
+            _note(fix.id, note=f"error: {e}", next_try_at=now + ERROR_RETRY,
                   state="waiting" if fix.state == "queued" else fix.state)
     with readonly_session() as s:
         return dict(s.query(ReleaseFix.state, func.count()).group_by(ReleaseFix.state).all())

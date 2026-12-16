@@ -547,3 +547,26 @@ def test_discard_refuses_unmanaged_files(apps, db):
     row = _audit_row(db, status="broken", foreign=None, source_app=None)
     with pytest.raises(RuntimeError):
         releases.discard(row)
+
+
+def test_a_confirmed_fix_runs_now_even_while_waiting(apps, db):
+    from datetime import datetime, timedelta, timezone
+    apps.releases = []
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+    later = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=20)
+    with db.session_scope() as s:
+        f = s.get(ReleaseFix, fid)
+        f.state, f.next_try_at = "waiting", later
+
+    releases.run_fixes()
+    assert not any(c[0] == "mark_failed" or c[0] == "delete_file" for c in apps.calls)
+
+    releases.run_fixes(only=[fid])
+    with db.readonly_session() as s:
+        assert s.get(ReleaseFix, fid).attempts == 1, "the confirmed fix ran"
+
+
+def test_waits_end_before_the_next_nightly_run():
+    from datetime import timedelta
+    assert releases.ERROR_RETRY < timedelta(days=1)
+    assert releases.RETRY_AFTER < timedelta(days=7) and releases.GRAB_PATIENCE < timedelta(days=3)
