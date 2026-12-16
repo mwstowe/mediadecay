@@ -24,6 +24,7 @@ from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
 from mediadecay.releases import Sources
+from mediadecay import renames
 from mediadecay.db import readonly_session, session_scope
 from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection
 
@@ -414,6 +415,7 @@ class AuditReport:
     tag_checks: int = 0
     ocr_checks: int = 0
     tags_written: list = field(default_factory=list)     # (title, changes), this run
+    renamed: list = field(default_factory=list)          # (show, [episodes]) asked to rename
     open_problems: int = 0
     users_without_token: list = field(default_factory=list)
     errors: list = field(default_factory=list)
@@ -421,7 +423,7 @@ class AuditReport:
     @property
     def has_news(self) -> bool:
         return bool(self.attention or self.selections or self.subtitles_added or self.errors
-                    or self.foreign)
+                    or self.foreign or self.renamed)
 
 
 def _utcnow_naive() -> datetime:
@@ -693,7 +695,7 @@ def _looks_full(video, part, rule, row, report):
         return frozenset(), None
 
     counts, keep = None, None
-    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    same_file = _same_file(row, part)
     if same_file and getattr(row, "subtitle_lines", None):
         try:
             counts = {int(k): v for k, v in json.loads(row.subtitle_lines).items()}
@@ -806,7 +808,7 @@ def broken_reason(path, duration_ms=None, typical_ms=None, season=None) -> str |
 
 def _integrity(video, part, row, typical_ms):
     """(reason or None, value to keep): checked once per file, kept with the result."""
-    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    same_file = _same_file(row, part)
     kept = getattr(row, "integrity", None) if same_file else None
     if kept:
         return (None if kept == "ok" else kept), kept
@@ -832,7 +834,7 @@ def _load_heard(value) -> tuple[dict, list]:
 def _picture(video, part, row, report):
     """(ocr.check result or None, value to keep): once per file, kept with the result,
     at most OCR_PER_RUN files a run."""
-    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    same_file = _same_file(row, part)
     kept = getattr(row, "picture_text", None) if same_file else None
     if kept:
         try:
@@ -850,6 +852,13 @@ def _picture(video, part, row, report):
     return result, json.dumps(result, sort_keys=True)
 
 
+def _same_file(row, part) -> bool:
+    """The same file as last audited. A rename or move (Sonarr/Medusa renaming a "TBA"
+    title) keeps the size, so only a different size means a different file; a moved
+    file is re-checked, but what was set for users stays."""
+    return row is not None and row.size == part.size
+
+
 def _detect_untagged(video, part, row, report):
     """({audio key: language heard or None}, the value to keep, every track checked).
 
@@ -862,7 +871,7 @@ def _detect_untagged(video, part, row, report):
     if not audio:
         return {}, json.dumps({"tracks": {}, "written": []}), True  # nothing to listen to
     tracks = [a for a in audio if not _is_commentary(a)]
-    same_file = row is not None and row.size == part.size and row.file_path == part.file
+    same_file = _same_file(row, part)
     found, written = _load_heard(getattr(row, "audio_detected", None) if same_file else None)
     duration = getattr(video, "duration", None)
     if speech.available():
@@ -937,7 +946,7 @@ def _write_corrections(video, part, title, fixes, keep, dry_run, report):
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
                 original=None, sources=None, typical_ms=None):
     part_id = str(part.id)
-    replaced = row is not None and (row.size != part.size or row.file_path != part.file)
+    replaced = row is not None and not _same_file(row, part)
     if replaced:
         # A new file under the same Plex part (an upgrade saved at the same path):
         # what was set on the old file doesn't count, so every user gets it once.
@@ -1070,6 +1079,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audio_detected = audio_detected
         rec.audio_checked = audio_checked
         rec.picture_text = picture_text
+        if fixes and not dry_run and part.file:
+            try:  # a tag written into the file may change its size: still the same file
+                rec.size = os.path.getsize(part.file)
+            except OSError:
+                pass
         rec.integrity = integrity
         rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
                        if signals else None)
@@ -1152,7 +1166,10 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
     sources = Sources(report.errors)
     try:
         typical = {}
+        placeholders = []
         for video, rule, title, item in _covered_videos(rules, report, typical):
+            placeholders += [(title, p.file) for p in _parts(video)
+                             if p.file and renames.has_placeholder(p.file)]
             try:
                 original = None
                 if originals is not None and uses_original(rule):
@@ -1172,6 +1189,11 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
             except Exception as e:
                 log.warning(f"Audit: {title}: {e}")
                 report.errors.append(f"{title}: {e}")
+        if placeholders:
+            try:
+                report.renamed, _waiting = renames.rename_placeholders(placeholders, sources, dry_run)
+            except Exception as e:
+                report.errors.append(f"Renaming TBA titles: {e}")
     except Exception as e:
         report.errors.append(f"Audit stopped: {e}")
 
@@ -1221,6 +1243,11 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
         lines.append(f"Releases made for another market ({len(report.foreign)}), see the Audit page:")
         lines += _capped(report.foreign, lambda f: f"{f[0]}: {f[1]}" + (f" [{f[2]}]" if f[2] else ""),
                          bullet)
+    if report.renamed:
+        n = sum(len(e) for _, e in report.renamed)
+        lines.append(f"Files with a TBA title {'to be ' if report.dry_run else ''}renamed ({n}):")
+        lines += _capped(report.renamed, lambda r: f"{r[0]}: {', '.join(r[1][:5])}"
+                         + (f" and {len(r[1]) - 5} more" if len(r[1]) > 5 else ""), bullet)
     if report.tags_written:
         lines.append(f"Audio languages written into files ({len(report.tags_written)}):")
         lines += _capped(report.tags_written, lambda w: f"{w[0]}: {w[1]}", bullet)

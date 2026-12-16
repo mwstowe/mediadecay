@@ -220,6 +220,14 @@ def set_ignored_words(show_slug: str, words: list[str]):
     _ok(r)
 
 
+def rename_show(show_slug: str):
+    """Rename a show's episode files to Medusa's naming pattern (its mass update)."""
+    url, headers, verify = _base()
+    r = requests.post(f"{url}/api/v2/massupdate", headers=headers, verify=verify,
+                      json={"rename": [show_slug]}, timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+
+
 def failed_search(show_slug: str, episode_slugs: list[str]):
     """Medusa's failed search: records each episode's current release as failed (so it
     isn't snatched again) and searches for another."""

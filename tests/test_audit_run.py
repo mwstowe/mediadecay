@@ -1197,3 +1197,37 @@ def test_picture_reads_are_limited_per_run(db, engine_mod, fake, monkeypatch):
     audit.run_audit()
 
     assert sorted(reads) == ["/media/1.mkv", "/media/2.mkv"]
+
+
+# --- renamed files ---
+
+def test_a_renamed_file_keeps_what_was_set_for_users(db, engine_mod, fake):
+    video = dual()
+    video.media[0].parts[0].file = "/media/Show - 1x01 - TBA.mkv"
+    p = fake({"Anime": [video]})
+    _rule(db)
+    audit.run_audit()
+    p.set.clear()
+
+    video.media[0].parts[0].file = "/media/Show - 1x01 - Pilot.mkv"  # same size
+    report = audit.run_audit()
+
+    assert report.audited == 1, "re-checked at its new path"
+    assert p.set == [], "a rename is not a new file"
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().file_path.endswith("Pilot.mkv")
+
+
+def test_tba_files_are_passed_to_the_renamer(db, engine_mod, fake, monkeypatch):
+    seen = []
+    monkeypatch.setattr(audit.renames, "rename_placeholders",
+                        lambda files, sources, dry_run: (seen.extend(files), ([("Show", ["Show"])], []))[1])
+    video = dual()
+    video.media[0].parts[0].file = "/media/Show - 1x01 - TBA.mkv"
+    fake({"Anime": [video]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert seen == [("Show A", "/media/Show - 1x01 - TBA.mkv")]
+    assert any("TBA title renamed" in line for line in audit.summary_lines(report))

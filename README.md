@@ -156,6 +156,11 @@ What the audit does:
 - **Reads text in the picture** (1.8.0, with tesseract): burned-in subtitles (a
   finding to replace, even in your subtitle language) and end credits in another
   language (a foreign-market release).
+- **Renames "TBA" files** (1.9.0): an episode file still named with a placeholder
+  title (TBA, TBD) is renamed by Sonarr (just that file) or Medusa (the show's
+  files, to its naming pattern) once the app knows the real title. A renamed or
+  moved file keeps the tracks set for each user; only a different size counts as a
+  new file.
 
 It reads the language tags on each track. Audio without a tag, or with a wrong one, is identified
 by listening, if whisper.cpp is installed (see
