@@ -1231,3 +1231,32 @@ def test_tba_files_are_passed_to_the_renamer(db, engine_mod, fake, monkeypatch):
 
     assert seen == [("Show A", "/media/Show - 1x01 - TBA.mkv")]
     assert any("TBA title renamed" in line for line in audit.summary_lines(report))
+
+
+# --- a rule deleted, another covering the same files ---
+
+def test_a_new_rule_reuses_what_was_measured(db, engine_mod, fake, ears, monkeypatch, client=None):
+    checks = []
+    monkeypatch.setattr(audit, "broken_reason", lambda path, *a, **k: checks.append(("broken", path)))
+    monkeypatch.setattr(audit.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(audit.speech, "verify", lambda path, idx, dur, tag: checks.append(("listen", path)) or tag)
+    show = Show(500, "Frieren", [_tagged("jpn", pid=1, key=501)])
+    p = fake({"Anime": [show]})
+    show_rule = _rule(db, scope="show", plex_library=None, plex_rating_key="500", media_title="Frieren")
+    audit.run_audit()
+    assert sorted(c[0] for c in checks) == ["broken", "listen"]
+    p.set.clear()
+
+    # what the web delete does, then the same settings at library level
+    with db.session_scope() as s:
+        s.query(AuditFile).filter(AuditFile.rule_id == show_rule).update(
+            {"rule_id": None, "status": "uncovered", "foreign": None})
+        s.delete(s.get(AuditRule, show_rule))
+    _rule(db, created_days_ago=0)
+    report = audit.run_audit()
+
+    assert report.audited == 1, "re-judged under the new rule"
+    assert sorted(c[0] for c in checks) == ["broken", "listen"], "nothing measured again"
+    assert p.set == [], "same track settings: nothing set twice"
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().status == "ok"

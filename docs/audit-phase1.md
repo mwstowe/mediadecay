@@ -152,6 +152,10 @@ rule's current track settings. So:
   subtitle language and kinds don't count while subtitles are off.
 - Deleting a rule keeps the record of what was set. A rule created again with the
   same track settings sets nothing; with different ones, it sets once more.
+- Deleting a rule also keeps what was measured about each file (broken check, line
+  counts, languages heard, picture text); only its findings go (1.9.3). A rule that
+  covers the files later (for example the library rule after a show rule is deleted)
+  re-judges them from those measurements, without listening or reading them again.
 
 ### Users
 

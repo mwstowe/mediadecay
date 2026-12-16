@@ -815,9 +815,15 @@ def create_app() -> Flask:
         try:
             rule = db.get(AuditRule, rule_id)
             if rule is not None:
-                # Its results go; the record of which users already had their tracks
-                # set (audit_selections) stays, so a later rule never sets them twice.
-                db.query(AuditFile).filter(AuditFile.rule_id == rule.id).delete()
+                # Its findings go, but what was measured about each file stays (broken
+                # check, line counts, languages heard, picture text): a rule that covers
+                # the file later re-judges it from those without measuring again. The
+                # record of which users had their tracks set (audit_selections) stays
+                # too, so a later rule with the same track settings sets nothing twice.
+                db.query(AuditFile).filter(AuditFile.rule_id == rule.id).update({
+                    "rule_id": None, "rule_updated_at": None, "status": "uncovered", "note": None,
+                    "foreign": None, "audio_stream_id": None, "subtitle_stream_id": None,
+                    "next_search_at": None}, synchronize_session=False)
                 db.delete(rule)
                 db.commit()
         finally:

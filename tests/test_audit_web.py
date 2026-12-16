@@ -157,7 +157,8 @@ def test_delete_a_rule_keeps_the_once_per_user_record(db, client):
 
     with db.readonly_session() as s:
         assert s.query(AuditRule).count() == 0
-        assert s.query(AuditFile).count() == 0, "its results go with it"
+        row = s.query(AuditFile).one()
+        assert (row.rule_id, row.status, row.foreign) == (None, "uncovered", None), "its findings go"
         assert s.query(AuditSelection).count() == 1, \
             "a new rule later must not set tracks a user already got once"
 
