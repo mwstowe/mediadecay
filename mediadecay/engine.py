@@ -80,7 +80,7 @@ def _lock_file_path():
     return db_path + ".maintenance.lock"
 
 
-def acquire_maintenance_lock() -> bool:
+def acquire_maintenance_lock(kind: str = "Maintenance") -> bool:
     """Try to acquire the maintenance lock (process + cross-process).
 
     Returns True on success, False if another run already holds it. Must be
@@ -106,14 +106,20 @@ def acquire_maintenance_lock() -> bool:
         # Could not even open the lock file; fall back to the in-process lock
         # alone rather than blocking maintenance entirely.
         _maintenance_lock_fh = None
+        from mediadecay import progress
+        progress.start(kind)
         return True
     _maintenance_lock_fh = fh
+    from mediadecay import progress
+    progress.start(kind)
     return True
 
 
 def release_maintenance_lock():
     global _maintenance_lock_fh
     import fcntl
+    from mediadecay import progress
+    progress.finish()
     fh = _maintenance_lock_fh
     _maintenance_lock_fh = None
     if fh is not None:
@@ -130,12 +136,12 @@ def release_maintenance_lock():
 
 
 @contextmanager
-def maintenance_guard():
+def maintenance_guard(kind: str = "Maintenance"):
     """Context manager wrapper around acquire/release_maintenance_lock().
 
     Yields True if acquired, False otherwise.
     """
-    acquired = acquire_maintenance_lock()
+    acquired = acquire_maintenance_lock(kind)
     try:
         yield acquired
     finally:
@@ -278,40 +284,51 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
     but evaluation, pending-confirmation processing (report-only), and
     orphaned-rule cleanup still run, matching prior scheduler behavior.
     """
+    from mediadecay import progress
     result = MaintenanceResult()
 
+    progress.step("1/11 checking incomplete moves")
     # 1. Incomplete moves from a previous crash — surface before new work.
     result.incomplete_moves = check_incomplete_moves()
 
+    progress.step("2/11 reading Sonarr, Radarr and Medusa")
     # 2. Sync managed media cache.
     sync_managed_media()
 
+    progress.step("3/11 activating pending rules")
     # 3. Activate pending rules whose media has arrived in Plex.
     result.activated_rules = activate_pending_rules()
 
+    progress.step("4/11 evaluating removal rules")
     # 4. Evaluate rules.
     result.report = run_evaluation(dry_run=dry_run)
 
+    progress.step("5/11 scanning for orphans")
     # 5. Optional orphan scan (CLI surfaces these in its report).
     if scan_orphans:
         result.report.orphans = run_orphan_scan()
 
+    progress.step("6/11 processing confirmations")
     # 6. Process pending confirmations (cancellations / expiries).
     result.expired_deletions = process_pending_actions(dry_run=dry_run)
 
+    progress.step("7/11 deleting and moving media")
     # 7. Execute destructive work only on a live run.
     if not dry_run:
         execute_deletions(result.report)
         execute_moves(result.report)
 
+    progress.step("8/11 cleaning up rules")
     # 8. Always clean up orphaned rules.
     result.orphaned_rules = cleanup_orphaned_rules()
 
+    progress.step("9/11 Leaving Soon banners")
     # 9. Reflect pending confirmations in the optional "Leaving Soon" poster banner
     # (live runs only; a dry run must not change Plex). No-op unless configured.
     if not dry_run:
         sync_leaving_soon_banners()
 
+    progress.step("10/11 audit")
     # 10. Audit new and changed files (after the removal steps, so nothing is
     # audited and then deleted the same night). It must not break maintenance.
     from mediadecay.audit import AuditReport, run_audit
@@ -321,6 +338,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
         log.error(f"Audit failed: {e}")
         result.audit = AuditReport(dry_run=dry_run, errors=[f"Audit failed: {e}"])
 
+    progress.step("11/11 release fixes")
     # 11. Carry on with release fixes confirmed on the Audit page (searches, checking
     # that grabbed replacements were imported). Live runs only.
     if not dry_run:

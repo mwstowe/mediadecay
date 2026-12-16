@@ -78,6 +78,36 @@ document.addEventListener('click', function(e) {
   </nav>
 </div>
 {% endif %}
+<div id="running-banner" style="{% if not running_now %}display:none;{% endif %}background:#3a2f12;border-bottom:1px solid #f6c270;color:#f6c270;padding:0.45rem 1rem;font-size:0.9rem;">
+  ⏳ <strong id="rb-kind">{{ running_now.kind if running_now else "" }}</strong> running
+  <span id="rb-since" data-started="{{ running_now.started if running_now else '' }}"></span>
+  · <span id="rb-step">{{ running_now.step if running_now else "" }}</span><span id="rb-detail">{% if running_now and running_now.detail %}: {{ running_now.detail }}{% endif %}</span>
+  · <a href="{{ url_for('preview') }}" style="color:#f6c270;">Maintenance</a>
+</div>
+<script>
+(function () {
+  var b = document.getElementById("running-banner");
+  function since(iso) {
+    if (!iso) return "";
+    var m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+    return "for " + (m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min");
+  }
+  function show(s) {
+    if (!s) { b.style.display = "none"; return; }
+    b.style.display = "";
+    document.getElementById("rb-kind").textContent = s.kind;
+    document.getElementById("rb-since").textContent = since(s.started);
+    document.getElementById("rb-step").textContent = s.step;
+    document.getElementById("rb-detail").textContent = s.detail ? ": " + s.detail : "";
+  }
+  document.getElementById("rb-since").textContent = since(document.getElementById("rb-since").dataset.started);
+  function poll() {
+    fetch("{{ url_for('status_json') }}", {credentials: "same-origin"})
+      .then(function (r) { return r.ok ? r.json() : null; }).then(show).catch(function () {});
+  }
+  setInterval(poll, 10000);
+})();
+</script>
 <div class="container">
 {% with messages = get_flashed_messages(with_categories=true) %}
 {% if messages %}

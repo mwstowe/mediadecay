@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
-from mediadecay import ocr, speech, tagging
+from mediadecay import ocr, progress, speech, tagging
 from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
@@ -844,6 +844,7 @@ def _picture(video, part, row, report):
     if report.ocr_checks >= OCR_PER_RUN or not ocr.available() or not part.file:
         return None, None
     report.ocr_checks += 1
+    progress.detail(f"reading the picture of {os.path.basename(part.file)}")
     try:
         result = ocr.check(part.file, getattr(video, "duration", None))
     except Exception as e:
@@ -884,6 +885,7 @@ def _detect_untagged(video, part, row, report):
                 if index is None and len(audio) > 1:
                     found[_audio_key(a)] = None  # can't tell ffmpeg which track
                     continue
+                progress.detail(f"listening to {os.path.basename(part.file)}")
                 code, confidence = speech.detect(part.file, index, duration)
                 found[_audio_key(a)] = code
                 log.info(f"Audit: {part.file}: audio track {_audio_key(a)} sounds like "
@@ -898,6 +900,7 @@ def _detect_untagged(video, part, row, report):
                 found[_audio_key(a)] = None
                 continue
             report.tag_checks += 1
+            progress.detail(f"listening to {os.path.basename(part.file)} (track {_audio_key(a)})")
             found[_audio_key(a)] = speech.verify(part.file, index, duration, a.languageCode)
     complete = all(_audio_key(a) in found for a in tracks)
     if not found:
@@ -1167,7 +1170,10 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
     try:
         typical = {}
         placeholders = []
+        seen = 0
         for video, rule, title, item in _covered_videos(rules, report, typical):
+            seen += 1
+            progress.detail(f"file {seen}: {title} ({report.audited} audited so far)")
             placeholders += [(title, p.file) for p in _parts(video)
                              if p.file and renames.has_placeholder(p.file)]
             try:

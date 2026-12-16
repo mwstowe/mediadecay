@@ -533,6 +533,12 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Log | Action history |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
+While maintenance runs (nightly, from the web, the command line, an audit or release
+fixes), every page shows a banner with what is running, for how long, the current step
+and what it is doing (for example the file being listened to), refreshed every 10
+seconds. The state is kept in a small file next to the database
+(`mediadecay.db.status.json`), so a command-line run shows too.
+
 ### Immediate Actions
 
 A title's page in Browse, and the removal rule form opened for it, have **Delete Now** and **Move Now** buttons. These execute immediately without creating a rule — useful for one-off cleanup.

@@ -129,7 +129,7 @@ def _run_maintenance():
     from mediadecay.models import MaintenanceRun
     from datetime import timezone
 
-    if not acquire_maintenance_lock():
+    if not acquire_maintenance_lock("Nightly maintenance"):
         log.warning("Scheduled maintenance skipped — another maintenance run is in progress")
         return
 

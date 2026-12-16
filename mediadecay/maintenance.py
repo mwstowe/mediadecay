@@ -80,7 +80,7 @@ def main():
     log.info("Starting maintenance run (dry_run=%s)", dry_run)
 
     from mediadecay.engine import maintenance_guard
-    with maintenance_guard() as acquired:
+    with maintenance_guard("Maintenance (command line)") as acquired:
         if not acquired:
             log.error("Another maintenance run is already in progress "
                       "(service or CLI). Aborting to avoid concurrent destructive runs.")

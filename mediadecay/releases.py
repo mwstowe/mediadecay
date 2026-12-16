@@ -442,6 +442,8 @@ def run_fixes(limit: int = 200, only: list[int] | None = None) -> dict:
         if fix.state == "waiting" and fix.next_try_at and fix.next_try_at > now and not only:
             continue
         try:
+            from mediadecay import progress
+            progress.detail(f"{fix.title}: {fix.app}")
             step = _step_medusa if fix.app == "medusa" else _step_arr
             budget -= step(fix, now, budget)
         except Exception as e:

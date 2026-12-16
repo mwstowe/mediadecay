@@ -231,6 +231,11 @@ def create_app() -> Flask:
     def _inject_csrf():
         return {"csrf_token": _get_csrf_token}
 
+    @app.context_processor
+    def _inject_running():
+        from mediadecay import progress
+        return {"running_now": progress.current()}
+
     @app.before_request
     def _csrf_protect():
         if request.method != "POST":
@@ -637,6 +642,14 @@ def create_app() -> Flask:
                                language_choices=languages.choices(),
                                language_codes=set(languages.LANGUAGES))
 
+    @app.route("/status.json")
+    @login_required
+    def status_json():
+        """What maintenance is doing now (null when nothing runs), for the banner."""
+        import json as jsonlib
+        from mediadecay import progress
+        return app.response_class(jsonlib.dumps(progress.current()), mimetype="application/json")
+
     @app.route("/audit")
     @login_required
     def audit_page():
@@ -715,7 +728,7 @@ def create_app() -> Flask:
     def _run_release_fixes(ids):
         from mediadecay import releases
         from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
-        if not acquire_maintenance_lock():
+        if not acquire_maintenance_lock("Release fixes"):
             log.info("Release fixes wait for the maintenance run already in progress")
             return
         try:
@@ -886,7 +899,7 @@ def create_app() -> Flask:
         from mediadecay.engine import (
             acquire_maintenance_lock, release_maintenance_lock, run_maintenance_cycle,
         )
-        if not acquire_maintenance_lock():
+        if not acquire_maintenance_lock("Maintenance preview" if dry_run else "Maintenance (Run Now)"):
             with _task_lock:
                 _task["error"] = "Maintenance already running"
                 _task["running"] = False
@@ -908,7 +921,8 @@ def create_app() -> Flask:
     def _run_audit_task(dry_run, full):
         from mediadecay import audit as audit_mod
         from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
-        if not acquire_maintenance_lock():
+        label = ("Full audit" if full else "Audit") + (" preview" if dry_run else "")
+        if not acquire_maintenance_lock(label):
             with _task_lock:
                 _task["error"] = "Maintenance already running"
                 _task["running"] = False
