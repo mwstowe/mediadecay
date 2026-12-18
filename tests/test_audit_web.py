@@ -209,7 +209,37 @@ def test_maintenance_page_offers_the_audit_alone(client):
     page = client.get("/preview").get_data(as_text=True)
     assert "Audit only" in page and "Preview audit" in page and "Run audit" in page
     assert 'name="full"' in page and "Include files already audited" in page
-    assert "can delete media" in page, "says what Preview and Run Now include"
+    assert "Removal rules only" in page and "does not audit" in page
+    assert "Everything (as the nightly run)" in page and "Run everything (Live)" in page
+
+
+@pytest.fixture
+def cycle_calls(monkeypatch):
+    from types import SimpleNamespace
+    from mediadecay import engine
+    from mediadecay.engine import EngineReport
+    calls = []
+
+    def fake(dry_run, scan_orphans=False, audit=True):
+        calls.append((dry_run, audit))
+        return SimpleNamespace(report=EngineReport(), audit=None)
+    monkeypatch.setattr(engine, "run_maintenance_cycle", fake)
+    return calls
+
+
+@pytest.mark.parametrize("start,expected", [
+    (("get", "/preview?mode=preview"), (True, False)),
+    (("post", "/run"), (False, False)),
+    (("get", "/preview?mode=all_preview"), (True, True)),
+    (("post", "/run/all"), (False, True)),
+])
+def test_removal_buttons_do_not_audit_and_everything_does(client, cycle_calls, start, expected):
+    method, url = start
+    r = client.get(url) if method == "get" else _post(client, url)
+    assert r.status_code == 200
+    _wait_done(client)
+
+    assert cycle_calls == [expected]
 
 
 @pytest.mark.parametrize("action,full,expected", [

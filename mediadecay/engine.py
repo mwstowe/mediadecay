@@ -257,7 +257,8 @@ class MaintenanceResult:
     release_fixes: dict = None  # releases.run_fixes counts by state
 
 
-def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> MaintenanceResult:
+def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
+                          audit: bool = True) -> MaintenanceResult:
     """Run one full maintenance cycle: the single source of truth for the
     sequence of operations a maintenance run performs.
 
@@ -280,79 +281,84 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False) -> Maintena
      10. Audit new and changed files against the audit rules
      11. Continue confirmed release fixes (audit phase 2)
 
+    Steps 10 and 11 run only with `audit` (the nightly run, the CLI and the web UI's
+    "everything" buttons). Without it the cycle applies the removal rules alone.
+
     When dry_run is True, no destructive work (deletions/moves) is performed,
     but evaluation, pending-confirmation processing (report-only), and
     orphaned-rule cleanup still run, matching prior scheduler behavior.
     """
     from mediadecay import progress
     result = MaintenanceResult()
+    total = 11 if audit else 9
 
-    progress.step("1/11 checking incomplete moves")
+    progress.step(f"1/{total} checking incomplete moves")
     # 1. Incomplete moves from a previous crash — surface before new work.
     result.incomplete_moves = check_incomplete_moves()
 
-    progress.step("2/11 reading Sonarr, Radarr and Medusa")
+    progress.step(f"2/{total} reading Sonarr, Radarr and Medusa")
     # 2. Sync managed media cache.
     sync_managed_media()
 
-    progress.step("3/11 activating pending rules")
+    progress.step(f"3/{total} activating pending rules")
     # 3. Activate pending rules whose media has arrived in Plex.
     result.activated_rules = activate_pending_rules()
 
-    progress.step("4/11 evaluating removal rules")
+    progress.step(f"4/{total} evaluating removal rules")
     # 4. Evaluate rules.
     result.report = run_evaluation(dry_run=dry_run)
 
-    progress.step("5/11 scanning for orphans")
+    progress.step(f"5/{total} scanning for orphans")
     # 5. Optional orphan scan (CLI surfaces these in its report).
     if scan_orphans:
         result.report.orphans = run_orphan_scan()
 
-    progress.step("6/11 processing confirmations")
+    progress.step(f"6/{total} processing confirmations")
     # 6. Process pending confirmations (cancellations / expiries).
     result.expired_deletions = process_pending_actions(dry_run=dry_run)
 
-    progress.step("7/11 deleting and moving media")
+    progress.step(f"7/{total} deleting and moving media")
     # 7. Execute destructive work only on a live run.
     if not dry_run:
         execute_deletions(result.report)
         execute_moves(result.report)
 
-    progress.step("8/11 cleaning up rules")
+    progress.step(f"8/{total} cleaning up rules")
     # 8. Always clean up orphaned rules.
     result.orphaned_rules = cleanup_orphaned_rules()
 
-    progress.step("9/11 Leaving Soon banners")
+    progress.step(f"9/{total} Leaving Soon banners")
     # 9. Reflect pending confirmations in the optional "Leaving Soon" poster banner
     # (live runs only; a dry run must not change Plex). No-op unless configured.
     if not dry_run:
         sync_leaving_soon_banners()
 
-    progress.step("10/11 audit")
-    # 10. Audit new and changed files (after the removal steps, so nothing is
-    # audited and then deleted the same night). It must not break maintenance.
-    from mediadecay.audit import AuditReport, run_audit
-    try:
-        result.audit = run_audit(dry_run=dry_run)
-    except Exception as e:
-        log.error(f"Audit failed: {e}")
-        result.audit = AuditReport(dry_run=dry_run, errors=[f"Audit failed: {e}"])
+    if audit:
+        progress.step(f"10/{total} audit")
+        # 10. Audit new and changed files (after the removal steps, so nothing is
+        # audited and then deleted the same night). It must not break maintenance.
+        from mediadecay.audit import AuditReport, run_audit
+        try:
+            result.audit = run_audit(dry_run=dry_run)
+        except Exception as e:
+            log.error(f"Audit failed: {e}")
+            result.audit = AuditReport(dry_run=dry_run, errors=[f"Audit failed: {e}"])
 
-    progress.step("11/11 release fixes")
-    # 11. Carry on with release fixes confirmed on the Audit page (searches, checking
-    # that grabbed replacements were imported). Live runs only.
-    if not dry_run:
-        from mediadecay.releases import auto_fix, run_fixes
-        try:
-            fixed = auto_fix()
-            if result.audit is not None:
-                result.audit.auto_fixes = fixed
-        except Exception as e:
-            log.error(f"Automatic release fixes failed: {e}")
-        try:
-            result.release_fixes = run_fixes()
-        except Exception as e:
-            log.error(f"Release fixes failed: {e}")
+        progress.step(f"11/{total} release fixes")
+        # 11. Carry on with release fixes confirmed on the Audit page (searches, checking
+        # that grabbed replacements were imported). Live runs only.
+        if not dry_run:
+            from mediadecay.releases import auto_fix, run_fixes
+            try:
+                fixed = auto_fix()
+                if result.audit is not None:
+                    result.audit.auto_fixes = fixed
+            except Exception as e:
+                log.error(f"Automatic release fixes failed: {e}")
+            try:
+                result.release_fixes = run_fixes()
+            except Exception as e:
+                log.error(f"Release fixes failed: {e}")
 
     return result
 

@@ -4,6 +4,7 @@
 <h1>Maintenance</h1>
 
 {% macro buttons(show_live=true) %}
+<h3 style="margin-top:0;">Removal rules only</h3>
 <form method="get" style="display:inline;">
   <button type="submit" class="btn btn-primary">Preview (Dry Run)</button>
   <input type="hidden" name="mode" value="preview">
@@ -11,11 +12,11 @@
 {% if show_live %}
 <form method="post" action="{{ url_for('run_now') }}" style="display:inline;margin-left:1rem;">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <button type="submit" class="btn btn-danger" onclick="return confirm('Run maintenance NOW? This will delete media per your rules.')">Run Now (Live)</button>
+  <button type="submit" class="btn btn-danger" onclick="return confirm('Run the removal rules NOW? This will delete media per your rules.')">Run Now (Live)</button>
 </form>
 {% endif %}
-<p style="color:#aaa;font-size:0.85rem;margin:0.4rem 0 0;">Preview and Run Now do the whole nightly maintenance:
-removal rules (which can delete media), then the audit.</p>
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;margin:0.4rem 0 0;">Applies the removal rules only (the ones that
+delete or move media). It does not audit.</p>
 
 <h3 style="margin-top:1.2rem;">Audit only</h3>
 <form method="post" action="{{ url_for('audit_run') }}" style="margin:0;">
@@ -31,6 +32,20 @@ removal rules (which can delete media), then the audit.</p>
 what is due (subtitle searches, checks the nightly limits left for later), as each night. With it: every file an audit rule
 covers is checked against the rules again (a <em>full audit</em>); checks already done on an unchanged file (broken file,
 line counts, listening, picture) are reused, and tracks a user already has are never reset. Nothing is removed by this.</p>
+
+<h3 style="margin-top:1.2rem;">Everything (as the nightly run)</h3>
+<form method="get" style="display:inline;">
+  <button type="submit" class="btn btn-primary">Preview everything</button>
+  <input type="hidden" name="mode" value="all_preview">
+</form>
+{% if show_live %}
+<form method="post" action="{{ url_for('run_everything') }}" style="display:inline;margin-left:1rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="btn btn-danger" onclick="return confirm('Run everything NOW? This applies the removal rules (which delete media), then audits and continues release fixes.')">Run everything (Live)</button>
+</form>
+{% endif %}
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;margin:0.4rem 0 0;">The removal rules, then the audit, then the release
+fixes: what runs every night.</p>
 {% endmacro %}
 
 {% if running %}
@@ -65,7 +80,7 @@ line counts, listening, picture) are reused, and tracks a user already has are n
 <div class="card" style="margin-top:1rem;"><pre style="white-space:pre-wrap;margin:0;">{{ audit_lines | join("\n") if audit_lines else "No files are covered by an audit rule." }}</pre></div>
 
 {% elif not report %}
-<p>Run a dry-run preview to see what would happen, or execute maintenance immediately.</p>
+<p>Run a dry-run preview to see what would happen, or run immediately.</p>
 <p style="color:#aaa;font-size:0.9rem;">A full audit checks every file covered by an audit rule, not only new ones.
 It never resets tracks already set for a user.</p>
 {{ buttons() }}
@@ -73,21 +88,12 @@ It never resets tracks already set for a user.</p>
 {% elif report %}
 
 {% if ran %}
-<p style="color:#4caf50;font-weight:bold;">✓ Maintenance executed. Actions below were performed.</p>
+<p style="color:#4caf50;font-weight:bold;">✓ {{ "Everything" if everything else "Removal rules" }} executed. Actions below were performed.</p>
 {% else %}
-<p>Preview — no changes made.</p>
+<p>{{ "Preview of everything" if everything else "Removal rules preview" }} — no changes made.</p>
 {% endif %}
 
-<form method="get" style="display:inline;">
-  <button type="submit" class="btn btn-primary">Preview (Dry Run)</button>
-  <input type="hidden" name="mode" value="preview">
-</form>
-{% if not ran %}
-<form method="post" action="{{ url_for('run_now') }}" style="display:inline;margin-left:1rem;">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <button type="submit" class="btn btn-danger" onclick="return confirm('Run maintenance NOW? This will delete media per your rules.')">Run Now (Live)</button>
-</form>
-{% endif %}
+{{ buttons(show_live=not ran) }}
 
 {% set deletions = report.results | selectattr("action", "equalto", "delete") | list %}
 {% set moves = report.results | selectattr("action", "equalto", "move") | list %}

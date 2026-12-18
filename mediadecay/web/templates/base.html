@@ -78,7 +78,7 @@ document.addEventListener('click', function(e) {
   </nav>
 </div>
 {% endif %}
-<div id="running-banner" style="{% if not running_now %}display:none;{% endif %}background:#3a2f12;border-bottom:1px solid #f6c270;color:#f6c270;padding:0.45rem 1rem;font-size:0.9rem;">
+<div id="running-banner" style="{% if not running_now %}display:none;{% endif %}background:#3a2f12;border-bottom:1px solid #f6c270;color:#f6c270;padding:0.45rem 1rem 0.45rem 180px;font-size:0.9rem;">
   ⏳ <strong id="rb-kind">{{ running_now.kind if running_now else "" }}</strong> running
   <span id="rb-since" data-started="{{ running_now.started if running_now else '' }}"></span>
   · <span id="rb-step">{{ running_now.step if running_now else "" }}</span><span id="rb-detail">{% if running_now and running_now.detail %}: {{ running_now.detail }}{% endif %}</span>

@@ -43,6 +43,21 @@ def test_a_dry_run_cycle_audits_as_a_preview(engine_mod, cycle, monkeypatch):
     assert ("audit", True, False) in cycle
 
 
+def test_removal_rules_alone_do_not_audit(engine_mod, cycle, monkeypatch):
+    monkeypatch.setattr(audit, "run_audit",
+                        lambda dry_run=False, full=False: cycle.append("audit") or audit.AuditReport())
+    fixes = []
+    from mediadecay import releases
+    monkeypatch.setattr(releases, "auto_fix", lambda: fixes.append("auto_fix") or [])
+    monkeypatch.setattr(releases, "run_fixes", lambda *a, **k: fixes.append("run_fixes") or {})
+
+    result = engine_mod.run_maintenance_cycle(dry_run=False, audit=False)
+
+    assert "execute_deletions" in cycle and "audit" not in cycle
+    assert fixes == [], "release fixes belong to the audit side"
+    assert result.audit is None
+
+
 def test_a_failing_audit_does_not_break_maintenance(engine_mod, cycle, monkeypatch):
     def _boom(dry_run=False, full=False):
         raise RuntimeError("Plex fell over")

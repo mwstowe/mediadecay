@@ -904,18 +904,19 @@ def create_app() -> Flask:
     _task_lock = threading.Lock()
     _task = {"running": False, "report": None, "audit": None, "error": None, "mode": None}
 
-    def _run_task(dry_run):
+    def _run_task(dry_run, audit=False):
         from mediadecay.engine import (
             acquire_maintenance_lock, release_maintenance_lock, run_maintenance_cycle,
         )
-        if not acquire_maintenance_lock("Maintenance preview" if dry_run else "Maintenance (Run Now)"):
+        label = "Maintenance" if audit else "Removal rules"
+        if not acquire_maintenance_lock(f"{label} preview" if dry_run else f"{label} (Run Now)"):
             with _task_lock:
                 _task["error"] = "Maintenance already running"
                 _task["running"] = False
             return
         try:
             # Single shared run sequence (same path as scheduler and CLI).
-            outcome = run_maintenance_cycle(dry_run=dry_run)
+            outcome = run_maintenance_cycle(dry_run=dry_run, audit=audit)
             with _task_lock:
                 _task["report"] = outcome.report
                 _task["audit"] = outcome.audit
@@ -957,7 +958,8 @@ def create_app() -> Flask:
         if mode in ("audit_run", "audit_preview"):
             target, args = _run_audit_task, (mode == "audit_preview", full)
         else:
-            target, args = _run_task, (mode == "preview",)
+            target, args = _run_task, (mode in ("preview", "all_preview"),
+                                       mode in ("all_preview", "all_run"))
         threading.Thread(target=target, args=args, daemon=True).start()
         return True
 
@@ -968,7 +970,8 @@ def create_app() -> Flask:
             report = audit_result = error = None
         from mediadecay import audit as audit_mod
         return render_template("preview.html", report=report, error=error, running=running,
-                               ran=mode == "run", audit=audit_result,
+                               ran=mode in ("run", "all_run"), audit=audit_result,
+                               everything=mode in ("all_preview", "all_run"),
                                audit_only=mode in ("audit_run", "audit_preview"),
                                audit_lines=audit_mod.summary_lines(audit_result))
 
@@ -990,13 +993,13 @@ def create_app() -> Flask:
             has_result = _task["report"] is not None or _task["audit"] is not None
         if running:
             return _preview_page(running=True)
-        if mode in ("preview", "run"):
+        if mode in ("preview", "run", "all_preview", "all_run"):
             _start_task(mode)
             return _preview_page(running=True)
         if has_result:
             return _preview_page()
         return render_template("preview.html", report=None, error=None, ran=False, running=False,
-                               audit=None, audit_only=False, audit_lines=[])
+                               audit=None, audit_only=False, audit_lines=[], everything=False)
 
     @app.route("/preview/status")
     @login_required
@@ -1017,7 +1020,15 @@ def create_app() -> Flask:
     @app.route("/run", methods=["POST"])
     @login_required
     def run_now():
+        """The removal rules alone (live)."""
         _start_task("run")
+        return _preview_page(running=True)
+
+    @app.route("/run/all", methods=["POST"])
+    @login_required
+    def run_everything():
+        """Everything the nightly run does: removal rules, then the audit and release fixes."""
+        _start_task("all_run")
         return _preview_page(running=True)
 
     @app.route("/browse")

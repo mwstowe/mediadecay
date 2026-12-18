@@ -134,13 +134,16 @@ library's.
   subtitle language (otherwise turned off); the subtitle language; and which kinds
   count, best first: full, SDH, forced. For example `full, sdh` wants regular or SDH
   subtitles over forced "Signs & Songs" tracks.
-- **What it does**: set tracks for every Plex user; fetch missing subtitles; and two
+- **What it does**: set tracks for every Plex user; fetch missing subtitles; and the
   choices for files that need replacing:
   - **Files that need replacing** (another market's release, wrong audio, burned-in
-    subtitles, broken): list them on the Audit page for you to fix (default), or fix
-    them automatically.
+    subtitles in a language the rule doesn't want, broken): list them on the Audit
+    page for you to fix (default), or fix them automatically.
   - **Broken files**: replace only once a replacement is found (default), or delete and
     search right away.
+  - **Burned-in subtitles in a wanted language**, two cases, each with its own pair of
+    choices: leave them alone, list them, or fix them automatically; and never block
+    the release group, or block it for that title.
 
 ### What the audit does
 
@@ -183,8 +186,9 @@ library's.
   episode is set to Wanted and searched like its backlog, never with its failed
   search, which snatches other shows' Ignored episodes). A file is deleted only once a
   suitable replacement has been found, unless the rule says to delete broken files
-  right away. Releases marked as hardsubbed are skipped. Blocks can be removed on the
-  Audit page.
+  right away. Releases marked as hardsubbed are skipped. A fix you confirm starts
+  searching at once; if nothing suitable turns up it is tried again about a week
+  later. Blocks can be removed on the Audit page.
 - **Deletes a broken file you don't need**: "Delete file" under Needs attention
   removes it through its app and stops the app fetching it again. Never automatic.
 - **Renames "TBA" files**: an episode file still named with a placeholder title is
@@ -203,12 +207,13 @@ the files later doesn't measure them again.
 
 ### When it runs
 
-Nightly, as the last step of maintenance (after the removal rules, so nothing is
-audited and then deleted the same night), on files that are new or changed, whose
-rule changed, or that are due a step. The **Maintenance** page can also run the audit
-alone: **Preview audit** (changes nothing) or **Run audit**; tick **Include files
-already audited** for a full audit of every covered file. No audit ever resets tracks
-a user already has.
+Nightly, as the last steps of maintenance (after the removal rules, so nothing is
+audited and then deleted the same night): the audit, on files that are new or changed,
+whose rule changed, or that are due a step, then the release fixes. The
+**Maintenance** page runs the parts separately (see Manual Maintenance): the removal
+rules alone, the audit alone (**Preview audit** changes nothing; tick **Include files
+already audited** for a full audit of every covered file), or everything. No audit
+ever resets tracks a user already has.
 
 ### Optional tools
 
@@ -431,7 +436,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.10.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.10.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.
@@ -519,9 +524,17 @@ mediadecay-web --dev
 
 ### Manual Maintenance
 
-From the web UI: **Maintenance** → **Preview (Dry Run)** or **Run Now (Live)**: the
-whole nightly cycle, removal rules (which can delete media) and then the audit. Under
-**Audit only**, the audit runs by itself.
+From the web UI, **Maintenance** has three groups of buttons, each with a preview
+(changes nothing) and a live run:
+
+- **Removal rules only**: **Preview (Dry Run)** and **Run Now (Live)** apply the
+  removal rules, which can delete or move media. They do not audit.
+- **Audit only**: **Preview audit** and **Run audit**, optionally of every covered file.
+  Nothing is removed.
+- **Everything (as the nightly run)**: **Preview everything** and **Run everything
+  (Live)**: the removal rules, then the audit, then the release fixes.
+
+The nightly run and the command line below do everything.
 
 From the command line (runs as whatever user owns the media/config — use
 `sudo -u` to match your runtime user):
@@ -540,7 +553,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Rules | List/create/edit/delete removal rules with triggers |
 | Audit | Audit rules; wrong releases with Fix…; blocks MediaDecay made, with Unblock; files that need attention, with Delete file for broken ones |
 | Orphans | Async scan for media in Plex not managed by any app |
-| Maintenance | Dry-run preview and live execution with space reporting; the audit alone (preview or run, optionally of every file) |
+| Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
