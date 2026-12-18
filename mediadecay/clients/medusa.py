@@ -229,11 +229,26 @@ def rename_show(show_slug: str):
     _ok(r)
 
 
+_STATUS_CODES = {"wanted": 3, "skipped": 5, "archived": 6, "ignored": 7}
+
+
 def set_episode_status(show_slug: str, season: int, episode: int, status: str):
-    """Set an episode's status ("wanted", "ignored", ...) through the v1 API: the v2
-    PATCH doesn't change status. force=1 also changes a Downloaded episode."""
-    url, _headers, verify = _base()
+    """Set an episode's status ("wanted", "ignored", ...).
+
+    Shows indexed by TheTVDB go through the v1 API, which changes the status of a
+    Downloaded episode with force=1. v1 only knows TheTVDB ids, so a show from another
+    indexer (TVmaze, TMDB) is set through the v2 episode PATCH instead."""
+    url, headers, verify = _base()
     cfg = get_config()["medusa"]
+    if not show_slug.startswith("tvdb"):
+        code = _STATUS_CODES.get(status)
+        if code is None:
+            raise RuntimeError(f"No status code known for {status!r}")
+        r = requests.patch(f"{url}/api/v2/series/{show_slug}/episodes/s{season:02d}e{episode:02d}",
+                           headers=headers, verify=verify, json={"status": code},
+                           timeout=DEFAULT_TIMEOUT)
+        _ok(r)
+        return
     r = requests.get(f"{url}/api/v1/{cfg['api_key']}/", verify=verify, timeout=DEFAULT_TIMEOUT,
                      params={"cmd": "episode.setstatus", "tvdbid": show_slug.replace("tvdb", ""),
                              "season": season, "episode": episode, "status": status, "force": 1})
