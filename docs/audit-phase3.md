@@ -114,3 +114,18 @@ app-text/tessdata_fast with l10n fr es pt de it ja (/etc/portage/package.use/med
 
 Releases: 1.7.0 broken files; 1.7.1 tagged-audio check and tag correction; 1.8.0 text
 in the picture.
+
+## Broken files: the end-of-file check (1.9.8)
+
+The first version decoded 2 seconds at 95% of the file and called any ffmpeg message
+containing "corrupt" or "error while decoding" damage. Healthy H.264 prints
+`mmco: unref short failure` and `number of reference frames (0+5) exceeds max (4;
+probably corrupt input), discarding one` whenever decoding starts mid-stream after a
+seek, with exit code 0: 33 healthy files were flagged "damaged near the end".
+
+Now a file is damaged near the end only when: ffprobe or ffmpeg fail, or say what a cut
+file says ("File ended prematurely", "moov atom not found", "Invalid data found when
+processing input", "error while decoding MB"), or the file has no video packets in the
+last 5% (a truncated MP4 prints nothing: checked on a copy cut at 70%, 0 packets against
+72 in the good file). Seek-time decoder messages are ignored. The 33 files were
+re-checked: all 30 still present are fine.

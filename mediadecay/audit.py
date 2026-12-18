@@ -26,7 +26,7 @@ from mediadecay.original_language import OriginalLanguages
 from mediadecay.releases import Sources
 from mediadecay import renames
 from mediadecay.db import readonly_session, session_scope
-from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection
+from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection, ReleaseFix
 
 log = logging.getLogger(__name__)
 
@@ -330,40 +330,45 @@ def picture_signals(picture, rule, original=None) -> tuple[list, set]:
     return signals, foreign
 
 
-def foreign_signals(part, rule, original=None, looks_full=frozenset()) -> tuple[list, set]:
-    """(signals, foreign languages) when the file looks like a release made for another
-    market (audit phase 2), else ([], set()).
+# Bumped when what counts as a wrong release changes: files flagged under an older
+# version are re-judged (from what was measured, so it is quick).
+FOREIGN_LOGIC = 2
 
-    A foreign language is one that is not a rule audio choice, not the title's original
-    language and not the subtitle language. Signals:
-    1. the first (or default) audio track is in a foreign language;
-    2. a foreign dub with forced subtitles in the same language (signs translated for
-       that dub), unless the file has 3+ foreign audio languages (an international
-       multi-dub release, not one market's);
-    3. the only subtitles are in foreign languages.
-    A secondary dub alone, or forced subtitles without a matching dub, is not a signal
-    (US discs with a Spanish dub; streaming releases with many subtitle languages).
+
+def _foreign_version(value) -> int:
+    try:
+        return int((json.loads(value) or {}).get("v", 1))
+    except (ValueError, TypeError, AttributeError):
+        return 1
+
+
+def foreign_signals(part, rule, original=None, looks_full=frozenset(), plan=None) -> tuple[list, set]:
+    """(signals, foreign languages) when the file can't play the way the rule wants
+    because it was made for another market (audit phase 2), else ([], set()).
+
+    Only this counts: the rule needs subtitles for the audio that would play, and the
+    file's subtitles are all in foreign languages. A file with foreign audio or
+    subtitles that the audit can simply leave out (English audio on, the French
+    subtitles off) plays fine and is left alone. Other reasons come from the picture:
+    see picture_signals (credits in another language, burned-in subtitles).
+
+    A foreign language is one that is not a rule audio choice, not the title's
+    original language and not the subtitle language. `plan`: the plan_part result,
+    when the caller has it (after any subtitle fetch).
     """
     ok = _ok_languages(rule, original)
-    signals, foreign = [], set()
-    audio = [a for a in part.audioStreams() if not _is_commentary(a)]
-    dubs = {norm_lang(a.languageCode) for a in audio} - ok
-    lead = [a for i, a in enumerate(audio) if i == 0 or getattr(a, "default", False)]
-    lead_foreign = sorted({norm_lang(a.languageCode) for a in lead} - ok)
-    if lead_foreign:
-        signals.append(f"audio {', '.join(lead_foreign)} first")
-        foreign |= set(lead_foreign)
+    if plan is None:
+        plan = plan_part(part, rule, looks_full, original)
     subs = part.subtitleStreams()
-    forced = {norm_lang(s.languageCode) for s in subs if subtitle_kind(s, looks_full) == "forced"}
-    dubbed_signs = sorted(forced & dubs) if len(dubs) < 3 else []
-    if dubbed_signs:
-        signals.append(f"{', '.join(dubbed_signs)} dub with forced subtitles")
-        foreign |= set(dubbed_signs)
     tagged = {norm_lang(s.languageCode) for s in subs} - _UNTAGGED
-    if tagged and not tagged & ok:
-        signals.append(f"subtitles only in {', '.join(sorted(tagged))}")
-        foreign |= tagged
-    return signals, foreign
+    if not (plan.subtitles_needed and plan.status == "subtitles_missing"
+            and tagged and not tagged & ok):
+        return [], set()
+    # Flagged: the other foreign languages in the file are bad for a replacement too.
+    foreign = set(tagged)
+    foreign |= {norm_lang(a.languageCode) for a in part.audioStreams()
+                if not _is_commentary(a)} - ok
+    return [f"subtitles only in {', '.join(sorted(tagged))}"], foreign
 
 
 def track_settings(rule, original=None) -> str:
@@ -500,6 +505,10 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
         return True
     if row.size != part.size or row.file_path != part.file:
         return True
+    if getattr(row, "foreign", None) and _foreign_version(row.foreign) != FOREIGN_LOGIC:
+        return True  # flagged under an older definition of a wrong release
+    if getattr(row, "integrity", None) == "damaged near the end":
+        return True  # the first version of the broken-file check flagged healthy files
     if listen and not getattr(row, "audio_checked", False) and speech.available():
         return True  # a track not listened to yet (the per-run limits, or no whisper)
     if (look and not getattr(row, "picture_text", None) and row.status != "broken"
@@ -756,8 +765,13 @@ def _audio_key(stream) -> str:
     return str(index if index is not None else f"id{stream.id}")
 
 
-_DAMAGED = re.compile(r"invalid data|end of file|truncat|corrupt|moov atom not found|"
-                      r"ebml header|error while decoding|could not find codec", re.I)
+# What ffmpeg/ffprobe say about a file that really is cut short or damaged. Not the
+# decoder chatter after a seek into the middle of a stream ("mmco: unref short
+# failure", "number of reference frames exceeds max (probably corrupt input)",
+# "co located POCs unavailable"): healthy files print that, and rc stays 0.
+_DAMAGED = re.compile(r"ended prematurely|truncat|moov atom not found|invalid data found when "
+                      r"processing input|ebml header|end of file|error while decoding mb|"
+                      r"concealing \d+ ", re.I)
 
 
 def broken_reason(path, duration_ms=None, typical_ms=None, season=None) -> str | None:
@@ -794,15 +808,24 @@ def broken_reason(path, duration_ms=None, typical_ms=None, season=None) -> str |
     if (typical_ms and season not in (0, None) and typical_ms >= BROKEN_MIN_TYPICAL * 60000
             and seconds * 1000 < BROKEN_SHORT * typical_ms):
         return f"only {seconds / 60:.1f} min, the show's episodes are {typical_ms / 60000:.0f}"
-    if seconds > 10:
+    if seconds > 20:
+        start = f"{seconds * 0.95:.1f}"
         try:
-            d = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{seconds * 0.95:.1f}", "-i", path,
+            near_end = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{start}%+3",
+                 "-show_entries", "packet=pts_time", "-of", "csv=p=0", path],
+                capture_output=True, text=True, timeout=120, check=False)
+            if near_end.returncode != 0 or _DAMAGED.search(near_end.stderr or ""):
+                return "cut short or damaged near the end"
+            if not near_end.stdout.split():
+                return "no video in the last 5% (the file ends early)"
+            d = subprocess.run(["ffmpeg", "-v", "error", "-ss", start, "-i", path,
                                 "-t", "2", "-map", "0:v:0", "-f", "null", "-"],
                                capture_output=True, text=True, timeout=120, check=False)
         except (OSError, subprocess.SubprocessError):
             return None
         if d.returncode != 0 or _DAMAGED.search(d.stderr or ""):
-            return "damaged near the end"
+            return "cut short or damaged near the end"
     return None
 
 
@@ -810,6 +833,8 @@ def _integrity(video, part, row, typical_ms):
     """(reason or None, value to keep): checked once per file, kept with the result."""
     same_file = _same_file(row, part)
     kept = getattr(row, "integrity", None) if same_file else None
+    if kept == "damaged near the end":
+        kept = None  # the first version of this check flagged healthy files: look again
     if kept:
         return (None if kept == "ok" else kept), kept
     reason = broken_reason(part.file, getattr(video, "duration", None), typical_ms,
@@ -1034,7 +1059,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         note = "; ".join(f"audio {'untagged' if tag in _UNTAGGED else 'tagged ' + tag}; sounds like {h}"
                          for _, tag, h in fixes)
 
-    signals, foreign_langs = foreign_signals(part, rule, original, looks_full)
+    signals, foreign_langs = foreign_signals(part, rule, original, looks_full, plan)
     picture, picture_text = _picture(video, part, row, report)
     more, more_langs = picture_signals(picture, rule, original)
     signals, foreign_langs = signals + more, foreign_langs | more_langs
@@ -1057,6 +1082,14 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
 
     if dry_run:
         return
+    if not signals and status not in ("wrong_audio", "broken"):
+        # Not a wrong release (any more): a fix still waiting or searching isn't needed.
+        with session_scope() as s:
+            for fix in s.query(ReleaseFix).filter(
+                    ReleaseFix.part_id == part_id,
+                    ReleaseFix.state.in_(("queued", "waiting", "searching"))):
+                fix.state = "done"
+                fix.note = "not needed: the file plays fine under the current rules"
     with session_scope() as s:
         rec = s.execute(select(AuditFile).where(AuditFile.part_id == part_id)).scalar_one_or_none()
         if rec is None:
@@ -1088,8 +1121,8 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
             except OSError:
                 pass
         rec.integrity = integrity
-        rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs)})
-                       if signals else None)
+        rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs),
+                                   "v": FOREIGN_LOGIC}) if signals else None)
         src = source or {}
         rec.source_app = src.get("app")
         rec.source_title_id = src.get("title_id")

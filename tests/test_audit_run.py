@@ -1014,7 +1014,7 @@ def test_a_foreign_market_release_is_recorded_with_its_source(db, engine_mod, fa
 
     report = audit.run_audit()
 
-    assert report.foreign == [("MHA", "audio fra first; fra dub with forced subtitles; subtitles only in fra",
+    assert report.foreign == [("MHA", "subtitles only in fra",
                                "sonarr, ADNSTREAM")]
     assert any("another market" in line for line in audit.summary_lines(report))
     with db.readonly_session() as s:
@@ -1260,3 +1260,25 @@ def test_a_new_rule_reuses_what_was_measured(db, engine_mod, fake, ears, monkeyp
     assert p.set == [], "same track settings: nothing set twice"
     with db.readonly_session() as s:
         assert s.query(AuditFile).one().status == "ok"
+
+
+def test_a_fix_that_is_no_longer_needed_is_closed(db, engine_mod, fake):
+    """Flagged under the old definition, with a fix waiting: the next audit finds the file
+    plays fine and closes the fix."""
+    from mediadecay.models import ReleaseFix
+    video = Video(100, "Futurama", [Part(1, [A(11, "fre"), A(12, "eng")], [S(21, "fre")])])
+    fake({"Anime": [video]})
+    _rule(db, audio_languages="eng", subtitles="off")
+    audit.run_audit()
+    with db.session_scope() as s:
+        row = s.query(AuditFile).one()
+        row.foreign = json.dumps({"signals": ["audio fra first"], "languages": ["fra"]})
+        s.add(ReleaseFix(app="medusa", title_id="tvdb1", title="Futurama", part_id="1", state="waiting"))
+        s.add(ReleaseFix(app="medusa", title_id="tvdb1", title="Futurama", part_id="1", state="searching"))
+
+    report = audit.run_audit()
+
+    assert report.audited == 1 and not report.foreign
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().foreign is None
+        assert {f.state for f in s.query(ReleaseFix).all()} == {"done"}

@@ -2,7 +2,7 @@
 Sonarr, Radarr and Medusa are fakes; nothing is contacted."""
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -35,40 +35,85 @@ TV = SimpleNamespace(audio_languages="eng", if_no_preferred_audio="report", subt
 
 # --- the signals ---
 
+SUBS_ALWAYS = SimpleNamespace(audio_languages="eng", if_no_preferred_audio="report", subtitles="always",
+                              subtitle_language="eng", subtitle_types="full,sdh")
+
+
 def test_my_hero_academia_adn_release():
+    """Japanese plays, English subtitles are needed, only French ones exist."""
     p = part([A(1, "fre"), A(2, "jpn")], [S(10, "fre", forced=True)])
 
     signals, langs = audit.foreign_signals(p, ANIME)
 
-    assert signals == ["audio fra first", "fra dub with forced subtitles", "subtitles only in fra"]
-    assert langs == {"fra"}
-
-
-def test_rick_and_morty_s08e09():
-    p = part([A(1, "fre"), A(2, "eng")], [S(10, "fre")])
-
-    signals, langs = audit.foreign_signals(p, TV)
-
-    assert signals == ["audio fra first", "subtitles only in fra"] and langs == {"fra"}
-
-
-def test_simpsons_french_dub_with_french_signs():
-    p = part([A(1, "eng"), A(2, "fre")], [S(10, "eng"), S(11, "fre", forced=True), S(12, "fre")])
-
-    assert audit.foreign_signals(p, TV)[0] == ["fra dub with forced subtitles"]
+    assert signals == ["subtitles only in fra"]
+    assert langs == {"fra"}, "the French audio is a bad language for a replacement too"
 
 
 def test_initial_d_french_release():
     p = part([A(1, "jpn"), A(2, "fre")], [S(10, "fre"), S(11, "fre", "FR Forced", forced=True)])
 
-    assert audit.foreign_signals(p, ANIME)[0] == ["fra dub with forced subtitles", "subtitles only in fra"]
+    assert audit.foreign_signals(p, ANIME)[0] == ["subtitles only in fra"]
 
 
-def test_a_default_foreign_track_counts_like_a_first_one():
+def test_english_and_french_audio_with_only_french_subtitles_plays_fine():
+    """The audit sets English audio and subtitles off: nothing to replace (Futurama,
+    Rick and Morty S08E09 apart from its credits)."""
+    p = part([A(1, "fre"), A(2, "eng")], [S(10, "fre")])
+
+    assert audit.foreign_signals(p, TV) == ([], set())
+    rule = SimpleNamespace(**{**vars(TV), "subtitles": "when_audio_differs"})
+    assert audit.foreign_signals(p, rule) == ([], set())
+
+
+def test_the_same_file_is_wrong_when_english_subtitles_are_required():
+    """subtitles "always": English audio with English subtitles on, and none exist."""
+    p = part([A(1, "fre"), A(2, "eng")], [S(10, "fre")])
+
+    assert audit.foreign_signals(p, SUBS_ALWAYS)[0] == ["subtitles only in fra"]
+
+
+def test_a_foreign_dub_with_its_own_signs_is_left_alone():
+    """The Simpsons season 29: a French dub and French forced subtitles."""
+    p = part([A(1, "eng"), A(2, "fre")], [S(10, "eng"), S(11, "fre", forced=True), S(12, "fre")])
+
+    assert audit.foreign_signals(p, TV) == ([], set())
+
+
+def test_foreign_audio_first_or_default_is_left_alone():
     eng, ita = A(1, "eng"), A(2, "ita")
     ita.default = True
 
-    assert audit.foreign_signals(part([eng, ita], [S(10, "eng")]), TV)[0] == ["audio ita first"]
+    assert audit.foreign_signals(part([A(3, "ita"), eng], [S(10, "eng")]), TV) == ([], set())
+    assert audit.foreign_signals(part([eng, ita], [S(10, "eng")]), TV) == ([], set())
+
+
+def test_subtitles_fetched_in_the_meantime_clear_the_finding():
+    """The plan after a subtitle search is what counts, not the file as first read."""
+    p = part([A(1, "fre"), A(2, "jpn")], [S(10, "fre")])
+    after_fetch = SimpleNamespace(subtitles_needed=True, status="ok", subtitle=S(11, "eng"))
+
+    assert audit.foreign_signals(p, ANIME, plan=after_fetch) == ([], set())
+
+
+def test_a_stop_gap_in_the_wanted_language_is_not_foreign():
+    p = part([A(1, "jpn")], [S(10, "fre"), S(11, "eng", "English", forced=True)])
+
+    assert audit.foreign_signals(p, ANIME) == ([], set())
+
+
+def test_old_findings_are_rejudged_from_what_was_measured():
+    old = SimpleNamespace(rule_id=1, rule_updated_at=None, size=1, file_path="/x", status="ok",
+                          foreign=json.dumps({"signals": ["audio fra first"], "languages": ["fra"]}),
+                          audio_checked=True, picture_text="{}", part_id="1", audio_stream_id=None,
+                          subtitle_stream_id=None, next_search_at=None)
+    now = SimpleNamespace(**{**vars(old), "foreign": json.dumps({"signals": ["x"], "v": audit.FOREIGN_LOGIC})})
+    rule = SimpleNamespace(id=1, updated_at=datetime.min, set_selection=False, fetch_subtitles=False,
+                           audio_languages="eng", subtitles="off", subtitle_language="eng",
+                           subtitle_types="full", if_no_preferred_audio="report")
+    part_ = SimpleNamespace(size=1, file="/x")
+
+    assert audit._due(part_, rule, old, {}, {}, False, datetime.now(), listen=False, look=False) is True
+    assert audit._due(part_, rule, now, {}, {}, False, datetime.now(), listen=False, look=False) is False
 
 
 @pytest.mark.parametrize("p", [

@@ -34,23 +34,27 @@ Seen on zou (2026-12-14):
 | foreign-market release (new) | the wanted audio is there, but the release was made for another market | My Hero Academia (ADNSTREAM), Rick and Morty S08E09 (higgsboson) |
 
 A **foreign language** for a file is one that is not in the rule's audio choices, not
-the title's original language, and not the subtitle language. A file is a
-foreign-market release when any of these hold (decided, refined after a library scan):
+the title's original language, and not the subtitle language.
 
-1. **the first (or default) audio track is in a foreign language** (French first in
-   Futurama, Rick and Morty and My Hero Academia; Italian first in Twin Peaks);
-2. **a foreign dub with forced subtitles in the same language**: signs translated for
-   that dub (The Simpsons, Initial D), unless the file has 3 or more foreign audio
-   languages: that is an international multi-dub release, not one market's (Clevatess:
-   10 audio tracks);
-3. **the only subtitles are in foreign languages** (Log Horizon: French only).
+A file is a foreign-market release only when it **can't play the way the rule wants**
+(definition 2, 1.9.8, after the first one flagged too much):
 
-Not signals on their own, because the scan showed them on normal releases: forced
-subtitles without a matching dub (Family Guy: 108 streaming releases with ~14 subtitle
-languages, one of them forced), and a secondary dub (King of the Hill: a US disc with a
-Spanish dub). Dual-audio anime releases (Japanese and English, English subtitles) are
-never foreign. A TV rule should list "Original language" first, or originals in other
-languages count as foreign (Taskmaster Norway).
+1. **the rule needs subtitles for the audio that would play, and the file's subtitles
+   are all in foreign languages** (My Hero Academia from ADN: Japanese audio, only
+   French subtitles; Log Horizon; Initial D);
+2. **the picture shows it**: end credits in a foreign language (Rick and Morty S08E09:
+   French credits), or burned-in subtitles (they can't be turned off).
+
+A file whose foreign audio or subtitles the audit can simply leave out is **left
+alone**: English and French audio with only French subtitles plays fine with English
+audio on and subtitles off (Futurama, Bob's Burgers), and a French dub with its own
+forced subtitles is no problem either (The Simpsons season 29). The first definition
+also flagged foreign audio first or by default, and a foreign dub with forced
+subtitles; the audit sets the tracks, so those only mattered when nothing else was
+wrong. The first run with it replaced 65 files that played fine.
+
+Files flagged under an older definition are judged again at the next audit, from what
+was measured, and fixes still waiting or searching for them are closed.
 
 ### Where each file came from
 

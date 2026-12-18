@@ -162,9 +162,12 @@ library's.
   even in your subtitle language) and end credits in another language.
 - **Finds broken files**: unreadable, missing audio or video, damaged near the end, or
   under half its show's usual episode length (specials excepted).
-- **Finds releases made for another market**: foreign audio first, a foreign dub with
-  its own forced subtitles, only foreign subtitles, or foreign credits. The Audit
-  page lists them with the release group and name from Sonarr, Radarr or Medusa.
+- **Finds releases made for another market**, only when the file can't play the way
+  the rule wants: subtitles are needed and the file has only foreign ones, or its
+  end credits are in another language, or subtitles are burned in. A file whose
+  foreign audio or subtitles can just be left out (English audio on, French
+  subtitles off) is left alone. The Audit page lists them with the release group and
+  name from Sonarr, Radarr or Medusa.
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
