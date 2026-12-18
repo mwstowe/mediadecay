@@ -12,7 +12,7 @@ import re
 import statistics
 import subprocess
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -36,6 +36,8 @@ KINDS = ("full", "sdh", "forced")
 # when_audio_differs: on when the audio is not in the subtitle language, otherwise off
 SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
+BURNED_FIXES = ("ignore", "list", "auto")
+BURNED_BLOCKS = ("never", "per_title")
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken")
 # Broken files (phase 3): shorter than this share of the show's typical episode,
@@ -297,6 +299,11 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("Wrong releases: list them, or fix them automatically")
     if s.get("broken_files", "replace_first") not in ("replace_first", "delete_now"):
         errors.append("Broken files: replace once a replacement is found, or delete and search right away")
+    for case in ("unneeded", "inferior"):
+        if s.get(f"burned_{case}_fixes", "list") not in BURNED_FIXES:
+            errors.append("Burned-in subtitles: ignore them, list them, or fix them automatically")
+        if s.get(f"burned_{case}_block", "never") not in BURNED_BLOCKS:
+            errors.append("Burned-in subtitles: never block the release group, or block it for that title")
     return errors
 
 
@@ -310,29 +317,74 @@ def _ok_languages(rule, original=None) -> set:
     return ok
 
 
-def picture_signals(picture, rule, original=None) -> tuple[list, set]:
-    """Signals from text burned into the picture (ocr.check): burned-in subtitles in a
-    foreign language, or in the subtitle language (they can't be turned off), and
-    end credits in a foreign language."""
+def burned_language(picture) -> str | None:
+    """The language of full burned-in subtitles (ocr.check found text in enough frames
+    to be dialogue), or None. A few frames of text (a translated sign) don't count, and
+    neither does text whose language couldn't be told."""
+    burned = (picture or {}).get("subtitles")
+    return burned if burned and burned != "und" else None
+
+
+def burned_case(rule, original, plan, burned: str) -> int:
+    """Why burned-in subtitles in `burned` matter for this file under `rule`.
+
+    1: not a language the rule wants (audio choices, the original, the subtitle language).
+    3: the subtitle language on audio that needs subtitles: soft subtitles are better.
+    2: a wanted language where subtitles wouldn't be on: they only get in the way.
+    `plan`: plan_part's, before the burned-in text changed it."""
+    if burned not in _ok_languages(rule, original):
+        return 1
+    if plan.subtitles_needed and burned == norm_lang(rule.subtitle_language):
+        return 3
+    return 2
+
+
+BURNED_KIND = {2: "unneeded", 3: "inferior"}
+
+
+def burned_plan(plan, rule, burned: str):
+    """The plan for a file with burned-in subtitles: no soft subtitles on top of them.
+    The subtitles the rule wants are there (burned in) when it is their language."""
+    if plan.audio is None:
+        return plan
+    status = plan.status
+    if status == "subtitles_missing" and burned == norm_lang(rule.subtitle_language):
+        status = "ok"
+    return replace(plan, status=status, subtitle=None, subtitles_off=True, stopgap=False,
+                   note="" if status == "ok" else plan.note)
+
+
+def picture_signals(picture, rule, original=None, plan=None) -> tuple[list, set, dict | None]:
+    """(signals, foreign languages, burned-in finding) from text burned into the picture
+    (ocr.check): end credits in a foreign language, and full burned-in subtitles (see
+    burned_case). The finding is {"case", "lang"}, or None. Cases 2 and 3 can be
+    switched off per rule (burned_*_fixes = ignore). `plan`: plan_part's result."""
     if not picture:
-        return [], set()
+        return [], set(), None
     ok = _ok_languages(rule, original)
-    signals, foreign = [], set()
-    burned = picture.get("subtitles")
-    if burned and burned != "und":
-        signals.append(f"burned-in subtitles {burned}")
-        if burned not in ok:
+    signals, foreign, finding = [], set(), None
+    burned = burned_language(picture)
+    if burned:
+        case = burned_case(rule, original, plan or SimpleNamespace(subtitles_needed=False), burned)
+        if case == 1:
+            signals.append(f"burned-in subtitles {burned}")
             foreign.add(burned)
+            finding = {"case": 1, "lang": burned}
+        elif getattr(rule, f"burned_{BURNED_KIND[case]}_fixes", "list") != "ignore":
+            signals.append(f"burned-in subtitles {burned} "
+                           + ("(not needed for this audio)" if case == 2
+                              else "(soft subtitles would be better)"))
+            finding = {"case": case, "lang": burned}
     credits = picture.get("credits")
     if credits and credits not in ok:
         signals.append(f"credits in {credits}")
         foreign.add(credits)
-    return signals, foreign
+    return signals, foreign, finding
 
 
 # Bumped when what counts as a wrong release changes: files flagged under an older
 # version are re-judged (from what was measured, so it is quick).
-FOREIGN_LOGIC = 2
+FOREIGN_LOGIC = 3
 
 
 def _foreign_version(value) -> int:
@@ -371,7 +423,7 @@ def foreign_signals(part, rule, original=None, looks_full=frozenset(), plan=None
     return [f"subtitles only in {', '.join(sorted(tagged))}"], foreign
 
 
-def track_settings(rule, original=None) -> str:
+def track_settings(rule, original=None, burned=None) -> str:
     """The rule settings that decide which tracks are picked, normalized.
 
     The audit sets a file's tracks once per user and per value of this: editing
@@ -380,6 +432,8 @@ def track_settings(rule, original=None) -> str:
     language and kinds are left out while subtitles are off. For a rule asking for
     the original language, the title's original language is part of it, so a
     changed (or newly found) original language sets the title's files once more.
+    A file with burned-in subtitles (`burned`: their language) is set with subtitles
+    off, so it is set once more when they are found.
     """
     subtitles = (rule.subtitles or "off").strip()
     parts = {
@@ -393,6 +447,8 @@ def track_settings(rule, original=None) -> str:
             k.strip().lower() for k in (rule.subtitle_types or "").split(",") if k.strip())
     if ORIGINAL in _langs(rule.audio_languages):
         parts["original"] = original or "?"
+    if burned:
+        parts["burned"] = burned
     return json.dumps(parts, sort_keys=True)
 
 
@@ -518,7 +574,7 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
     if rule.set_selection:
-        settings = track_settings(rule, original)
+        settings = track_settings(rule, original, _kept_burned(row))
         for user in users:
             sel = _set_for(selections.get((row.part_id, user)), settings)
             if sel is not None and getattr(sel, "subtitle_stopgap", False):
@@ -528,6 +584,14 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
             if row.subtitle_stream_id and not (sel and sel.subtitle_set_at):
                 return True
     return False
+
+
+def _kept_burned(row) -> str | None:
+    """The language of the burned-in subtitles measured for `row`, if any."""
+    try:
+        return burned_language(json.loads(getattr(row, "picture_text", None) or "null"))
+    except ValueError:
+        return None
 
 
 def _find_part(item, part_id: str):
@@ -996,13 +1060,19 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         part = _WithDetected(part, {_audio_key(a): h for a, _, h in fixes})
     looks_full, subtitle_lines = _looks_full(video, part, rule, row, report)
     plan = plan_part(part, rule, looks_full, original)
+    # Burned-in subtitles can't be turned off, so soft ones are never played over them.
+    picture, picture_text = _picture(video, part, row, report)
+    burned = burned_language(picture)
+    judged = plan
+    if burned:
+        plan = burned_plan(plan, rule, burned)
 
     first_under_rule = row is None or row.rule_id != rule.id or replaced
     status, note = plan.status, plan.note
     next_search_at = row.next_search_at if row and not first_under_rule else None
     searches = row.searches if row and not replaced else 0
 
-    if plan.status == "subtitles_missing" and rule.fetch_subtitles:
+    if plan.status == "subtitles_missing" and rule.fetch_subtitles and not burned:
         search_due = next_search_at is None or next_search_at <= now
         if search_due and report.searches < SEARCHES_PER_RUN:
             report.searches += 1
@@ -1032,7 +1102,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
 
     if status in ("ok", "subtitles_added", "subtitles_missing") and plan.audio is not None \
             and rule.set_selection:
-        set_for = _apply_selection(video.ratingKey, part_id, plan, track_settings(rule, original),
+        set_for = _apply_selection(video.ratingKey, part_id, plan, track_settings(rule, original, burned),
                                    users, selections, dry_run)
         if set_for:
             what = f"audio {norm_lang(plan.audio.languageCode)}"
@@ -1059,9 +1129,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         note = "; ".join(f"audio {'untagged' if tag in _UNTAGGED else 'tagged ' + tag}; sounds like {h}"
                          for _, tag, h in fixes)
 
-    signals, foreign_langs = foreign_signals(part, rule, original, looks_full, plan)
-    picture, picture_text = _picture(video, part, row, report)
-    more, more_langs = picture_signals(picture, rule, original)
+    signals, foreign_langs = foreign_signals(part, rule, original, looks_full, judged)
+    more, more_langs, finding = picture_signals(picture, rule, original, judged)
+    only = None
+    if finding and finding["case"] in BURNED_KIND and not signals and len(more) == 1:
+        only = BURNED_KIND[finding["case"]]  # nothing else is wrong with the file
     signals, foreign_langs = signals + more, foreign_langs | more_langs
     source = None
     if (signals or status == "wrong_audio") and sources is not None:
@@ -1121,8 +1193,12 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
             except OSError:
                 pass
         rec.integrity = integrity
-        rec.foreign = (json.dumps({"signals": signals, "languages": sorted(foreign_langs),
-                                   "v": FOREIGN_LOGIC}) if signals else None)
+        info = {"signals": signals, "languages": sorted(foreign_langs), "v": FOREIGN_LOGIC}
+        if finding:
+            info["burned"] = finding
+        if only:
+            info["only"] = only  # releases: this rule's burned_<only>_fixes/_block apply
+        rec.foreign = json.dumps(info) if signals else None
         src = source or {}
         rec.source_app = src.get("app")
         rec.source_title_id = src.get("title_id")

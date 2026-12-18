@@ -1177,11 +1177,14 @@ def test_burned_in_subtitles_are_a_finding_and_read_once(db, engine_mod, fake, m
     audit.run_audit(full=True)
 
     assert reads == ["/media/1.mkv"], "the picture is read once"
-    assert report.foreign and report.foreign[0][1] == "burned-in subtitles eng"
+    assert report.foreign and report.foreign[0][1].startswith("burned-in subtitles eng (")
     with db.readonly_session() as s:
         row = s.query(AuditFile).one()
-        assert json.loads(row.foreign)["signals"] == ["burned-in subtitles eng"]
+        info = json.loads(row.foreign)
+        assert info["signals"][0].startswith("burned-in subtitles eng (")
+        assert info["burned"]["case"] in (2, 3) and info["only"] in ("unneeded", "inferior")
         assert json.loads(row.picture_text)["subtitles"] == "eng"
+        assert row.subtitle_stream_id == "0", "subtitles off: never over the burned-in ones"
 
 
 def test_picture_reads_are_limited_per_run(db, engine_mod, fake, monkeypatch):

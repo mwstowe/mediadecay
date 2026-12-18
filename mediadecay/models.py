@@ -168,6 +168,13 @@ class AuditRule(Base):
     fetch_subtitles: Mapped[bool] = mapped_column(Boolean, default=False)
     release_fixes: Mapped[str] = mapped_column(String, default="list")  # list / auto (phase 2)
     broken_files: Mapped[str] = mapped_column(String, default="replace_first")  # / delete_now
+    # Burned-in subtitles in a preferred language: "unneeded" (the audio needs no subtitles)
+    # and "inferior" (the subtitle language on foreign audio: soft subtitles are better).
+    # *_fixes: ignore / list / auto. *_block: never / per_title (block the release group).
+    burned_unneeded_fixes: Mapped[str] = mapped_column(String, default="list")
+    burned_unneeded_block: Mapped[str] = mapped_column(String, default="never")
+    burned_inferior_fixes: Mapped[str] = mapped_column(String, default="list")
+    burned_inferior_block: Mapped[str] = mapped_column(String, default="never")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 

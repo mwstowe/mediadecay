@@ -460,16 +460,38 @@ FIX_STATES = {"queued": "queued", "waiting": "nothing found yet", "grabbed": "re
               "searching": "Medusa is searching", "done": "replaced", "error": "error"}
 
 
+def fix_mode(info, rule) -> str:
+    """How a finding is fixed under its rule: "list", "auto" (or "ignore", for burned-in
+    subtitles that the rule leaves alone). Burned-in subtitles that are the file's only
+    problem (info["only"]) follow the rule's own setting for that case."""
+    if rule is None or not rule.enabled:
+        return "list"
+    only = (info or {}).get("only")
+    if only:
+        return getattr(rule, f"burned_{only}_fixes", "list")
+    return rule.release_fixes
+
+
+def may_block(info, rule) -> bool:
+    """Whether the release group may be blocked for the title: always, except for
+    burned-in subtitles that are the file's only problem (the rule decides)."""
+    only = (info or {}).get("only")
+    if only and rule is not None:
+        return getattr(rule, f"burned_{only}_block", "never") == "per_title"
+    return True
+
+
 def wrong_releases() -> list[dict]:
     """Files needing a new release, grouped: one entry per (title, group) for
     foreign-market files from a known group, one per file otherwise."""
-    from mediadecay.models import AuditFile
+    from mediadecay.models import AuditFile, AuditRule
     with readonly_session() as s:
         rows = s.query(AuditFile).filter(
             (AuditFile.foreign.isnot(None)) | (AuditFile.status.in_(("wrong_audio", "broken")))
         ).order_by(AuditFile.title).all()
         blocks = s.query(ReleaseBlock).all()
         fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
+        rules = {r.id: r for r in s.query(AuditRule).all()}
         s.expunge_all()
     blocked = {(b.app, b.title_id, b.group.lower()): b for b in blocks}
     fix_of = {f.part_id: f for f in fixes}  # the latest per file
@@ -482,8 +504,10 @@ def wrong_releases() -> list[dict]:
                             or (f"broken file: {r.note}" if r.status == "broken" else "wrong audio")),
                 "languages": info.get("languages", []), "app_languages": r.release_languages,
                 "markers": market_markers(r.release_name),
+                "mode": fix_mode(info, rules.get(r.rule_id)),
                 "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
-        group = r.release_group if (r.foreign and r.release_group) else None
+        group = (r.release_group if (r.foreign and r.release_group)
+                 and may_block(info, rules.get(r.rule_id)) else None)
         key = (r.source_app, r.source_title_id, group.lower() if group else None,
                None if group else r.part_id)
         if key not in by_key:
@@ -552,20 +576,11 @@ def fix_entry(entry, parts=None) -> list[int]:
 def auto_fix() -> list[tuple]:
     """Fix new findings under rules set to fix wrong releases automatically: the same
     steps as a confirmed fix. Returns (title, group or file, files) per entry fixed."""
-    from mediadecay.models import AuditFile, AuditRule
-    with readonly_session() as s:
-        auto_rules = {r.id for r in s.query(AuditRule).filter(
-            AuditRule.release_fixes == "auto", AuditRule.enabled == True).all()}  # noqa: E712
-        if not auto_rules:
-            return []
-        rule_of = {f.part_id: f.rule_id for f in s.query(AuditFile.part_id, AuditFile.rule_id).filter(
-            AuditFile.rule_id.in_(auto_rules)).all()}
     done = []
     for entry in wrong_releases():
         if not entry["app"]:
             continue
-        parts = {f["part_id"] for f in entry["files"]
-                 if f["fix"] is None and rule_of.get(f["part_id"]) in auto_rules}
+        parts = {f["part_id"] for f in entry["files"] if f["fix"] is None and f["mode"] == "auto"}
         if not parts:
             continue
         try:

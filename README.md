@@ -158,13 +158,21 @@ library's.
 - **Identifies audio languages by listening** (whisper.cpp): untagged tracks, and a
   check of tagged ones. A confirmed language is **written into the file** (mkvpropedit
   for MKV, an in-place edit for MP4), logged, and Plex re-reads the file.
-- **Reads text in the picture** (tesseract): burned-in subtitles (a file to replace,
-  even in your subtitle language) and end credits in another language.
+- **Reads text in the picture** (tesseract): burned-in subtitles and end credits in
+  another language. Text in only a few frames (a translated sign) is not burned-in
+  subtitles. Subtitles that are burned in can't be turned off, so the audit never
+  turns soft subtitles on over them, and sorts them into three cases:
+  1. a language the rule doesn't want: a wrong release, fixed as above;
+  2. a wanted language on audio that needs no subtitles: not needed;
+  3. the subtitle language on foreign audio: soft subtitles would be better.
+  Per rule, cases 2 and 3 can each be left alone, listed on the Audit page, or fixed
+  automatically, and the release group can be blocked for that title or never.
 - **Finds broken files**: unreadable, missing audio or video, damaged near the end, or
   under half its show's usual episode length (specials excepted).
 - **Finds releases made for another market**, only when the file can't play the way
   the rule wants: subtitles are needed and the file has only foreign ones, or its
-  end credits are in another language, or subtitles are burned in. A file whose
+  end credits are in another language, or subtitles are burned in in a language
+  the rule doesn't want. A file whose
   foreign audio or subtitles can just be left out (English audio on, French
   subtitles off) is left alone. The Audit page lists them with the release group and
   name from Sonarr, Radarr or Medusa.
@@ -423,7 +431,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.9.9
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.10.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

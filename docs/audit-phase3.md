@@ -62,9 +62,18 @@ language data. Not installed yet (decision 5).
 - **Credits in another language:** 6 frames from the last 2.5 minutes, whole frame.
   Rick and Morty S08E09's end credits are in French ("Création accessoires" at 21:40);
   white text on black is the easiest case.
-- Findings: burned-in subtitles or credits in a **foreign** language make the file a
-  foreign-market release (phase 2). Burned-in subtitles in the subtitle language
-  (English) can't be turned off: decision 6.
+- Findings: credits in a **foreign** language make the file a foreign-market release
+  (phase 2). Burned-in subtitles (decision 6) fall in three cases, by the language and
+  by whether the audio that plays needs subtitles (`audit.burned_case`):
+  1. not a language the rule wants: a wrong release (blocked per title, as in phase 2);
+  2. a wanted language, audio that needs no subtitles: not needed;
+  3. the subtitle language on foreign audio: soft subtitles would be better.
+  Cases 2 and 3 have a setting each per rule: `burned_unneeded_fixes` and
+  `burned_inferior_fixes` (ignore / list / auto), and `burned_unneeded_block` and
+  `burned_inferior_block` (never / per_title: block the release group for that title).
+  Text in 1-3 of the 12 frames (a translated sign) is not burned-in subtitles. With
+  burned-in subtitles in a known language the audit sets subtitles off for every user
+  and never fetches soft ones. Measured: genuine hardsubs show text in 4-9 of 12 frames.
 - Cost: about 1-2 seconds a frame; once per file; at most N files a night.
 
 ## Order of building

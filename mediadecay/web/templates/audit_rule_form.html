@@ -97,6 +97,27 @@
     </select></label>
     <br><small style="color:#aaa;">Used when a broken file is fixed (by you, or automatically above). A broken file has nothing
     worth keeping; "right away" deletes it even if no replacement is offered yet, and lets the app keep searching.</small></p>
+  <h3>Burned-in subtitles</h3>
+  <p style="max-width:44rem;"><small style="color:#aaa;">Subtitles that are part of the picture can't be turned off, and the audit
+  never turns soft subtitles on over them. A language the rule doesn't want is a wrong release and follows the
+  setting above. A few frames of text (a translated sign) are not burned-in subtitles. The two cases below are for a
+  language the rule does want.</small></p>
+  {% for case, title, text in [
+      ("unneeded", "Not needed", "The audio plays without subtitles (for example English audio with English burned in)"),
+      ("inferior", "Instead of soft subtitles", "The subtitle language on foreign audio: soft subtitles could be turned on and off")] %}
+  {% set fixes = values["burned_" ~ case ~ "_fixes"] %}
+  {% set blocking = values["burned_" ~ case ~ "_block"] %}
+  <p><label>{{ title }}: {{ text }}<br>
+    <select name="burned_{{ case }}_fixes">
+      <option value="ignore" {% if fixes == "ignore" %}selected{% endif %}>leave them alone</option>
+      <option value="list" {% if fixes not in ("ignore", "auto") %}selected{% endif %}>list them on the Audit page for me to fix</option>
+      <option value="auto" {% if fixes == "auto" %}selected{% endif %}>fix them automatically</option>
+    </select></label>
+    <select name="burned_{{ case }}_block" title="Release group">
+      <option value="never" {% if blocking != "per_title" %}selected{% endif %}>never block the release group</option>
+      <option value="per_title" {% if blocking == "per_title" %}selected{% endif %}>block the release group for that title</option>
+    </select></p>
+  {% endfor %}
   <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label></p>
 
   <button type="submit" class="btn btn-audit">{{ "Save" if rule else "Create" }}</button>

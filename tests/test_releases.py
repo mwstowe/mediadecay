@@ -543,12 +543,81 @@ def test_the_rule_decides_whether_a_broken_file_waits_for_a_replacement(apps, db
 
 def test_picture_signals():
     picture = {"subtitles": "eng", "credits": "fra"}
+    plan = audit.plan_part(part([A(1, "jpn")], [S(10, "eng")]), ANIME)
 
-    signals, langs = audit.picture_signals(picture, ANIME)
+    signals, langs, finding = audit.picture_signals(picture, ANIME, None, plan)
 
-    assert signals == ["burned-in subtitles eng", "credits in fra"]
-    assert langs == {"fra"}, "English is the subtitle language: a finding, not a foreign one"
-    assert audit.picture_signals({"subtitles": "und", "credits": None}, ANIME) == ([], set())
+    assert signals == ["burned-in subtitles eng (soft subtitles would be better)", "credits in fra"]
+    assert langs == {"fra"}, "English is the subtitle language: not a foreign one"
+    assert finding == {"case": 3, "lang": "eng"}
+    assert audit.picture_signals({"subtitles": "und", "credits": None}, ANIME) == ([], set(), None)
+
+
+# --- burned-in subtitles: the three cases ---
+
+def test_burned_in_a_language_the_rule_does_not_want_is_a_wrong_release():
+    plan = audit.plan_part(part([A(1, "jpn")], [S(10, "eng")]), ANIME)
+
+    signals, langs, finding = audit.picture_signals({"subtitles": "fra"}, ANIME, None, plan)
+
+    assert signals == ["burned-in subtitles fra"]
+    assert langs == {"fra"} and finding == {"case": 1, "lang": "fra"}
+
+
+def test_burned_in_subtitle_language_on_audio_that_needs_none_is_not_needed():
+    plan = audit.plan_part(part([A(1, "eng")], []), ANIME)  # English audio: subtitles off
+    assert plan.subtitles_off and not plan.subtitles_needed
+
+    signals, langs, finding = audit.picture_signals({"subtitles": "eng"}, ANIME, None, plan)
+
+    assert finding == {"case": 2, "lang": "eng"}
+    assert langs == set(), "no replacement should be refused for its languages"
+    assert signals == ["burned-in subtitles eng (not needed for this audio)"]
+
+
+def test_burned_in_cases_can_be_ignored_per_rule():
+    plan = audit.plan_part(part([A(1, "jpn")], [S(10, "eng")]), ANIME)
+    rule = SimpleNamespace(**{**vars(ANIME), "burned_inferior_fixes": "ignore"})
+
+    assert audit.picture_signals({"subtitles": "eng"}, rule, None, plan) == ([], set(), None)
+    # a language the rule doesn't want is never ignorable
+    assert audit.picture_signals({"subtitles": "fra"}, rule, None, plan)[2]["case"] == 1
+
+
+def test_a_few_frames_of_text_are_not_burned_in_subtitles():
+    forced_style = {"subtitles": None, "subtitle_frames": 2, "credits": None}
+    plan = audit.plan_part(part([A(1, "jpn")], [S(10, "eng")]), ANIME)
+
+    assert audit.burned_language(forced_style) is None
+    assert audit.picture_signals(forced_style, ANIME, None, plan) == ([], set(), None)
+
+
+def test_soft_subtitles_are_never_turned_on_over_burned_in_ones():
+    # Japanese audio, no English subtitle track: "subtitles missing" without burned-in text
+    plan = audit.plan_part(part([A(1, "jpn")], [S(10, "fre")]), ANIME)
+    assert plan.status == "subtitles_missing"
+
+    burned = audit.burned_plan(plan, ANIME, "eng")
+
+    assert burned.status == "ok", "the English subtitles are there, in the picture"
+    assert burned.subtitle is None and burned.subtitles_off
+    assert audit.track_settings(ANIME, None, "eng") != audit.track_settings(ANIME, None, None)
+    still_missing = audit.burned_plan(plan, ANIME, "fra")
+    assert still_missing.status == "subtitles_missing" and still_missing.subtitles_off
+
+
+def test_burned_in_findings_follow_the_rules_own_settings():
+    rule = SimpleNamespace(enabled=True, release_fixes="list", burned_inferior_fixes="auto",
+                           burned_inferior_block="never", burned_unneeded_fixes="list",
+                           burned_unneeded_block="per_title")
+    inferior, unneeded = {"only": "inferior"}, {"only": "unneeded"}
+
+    assert releases.fix_mode(inferior, rule) == "auto"
+    assert releases.fix_mode(unneeded, rule) == "list"
+    assert releases.fix_mode({}, rule) == "list", "the rule's own release_fixes for the rest"
+    assert not releases.may_block(inferior, rule)
+    assert releases.may_block(unneeded, rule)
+    assert releases.may_block({}, rule), "a foreign-market release is always blocked per title"
 
 
 def test_replacements_with_burned_in_subtitles_are_skipped():
