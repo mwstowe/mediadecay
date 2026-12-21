@@ -7,7 +7,8 @@ library, so a file is tidied the same way on arrival and later:
   copied), because FLAC is decoded on one thread and many players struggle with it;
 - m2ts_to_mkv: remux a raw Blu-ray stream into MKV with mkvmerge (nothing is
   re-encoded);
-- repair_mp4: rewrite an MP4 that doesn't read.
+- repair_mp4: rewrite an MP4 that doesn't read;
+- extract_discs: make an MKV from a disc image (discs.py).
 
 Every rewrite goes to a temporary file in the same folder, is verified (readable,
 the same length and the same number of video, audio and subtitle tracks, decodes at
@@ -26,7 +27,9 @@ from mediadecay import config as _config
 
 log = logging.getLogger(__name__)
 
-FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "repair_mp4")
+FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "repair_mp4", "extract_discs")
+# What the audit applies to the files in the library (the MP4 repair only matters on arrival).
+LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "extract_discs")
 AC3_BITRATE = {"stereo": "192k", "surround": "448k"}
 LENGTH_TOLERANCE = 0.01   # of the length, at least two seconds
 REWRITE_TIMEOUT = 4 * 3600

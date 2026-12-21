@@ -34,6 +34,11 @@ _ACTION_STYLES = {
     "audit_selection": ("Audit: tracks selected", "tag-keep"),
     "audit_subtitles_added": ("Audit: subtitles added", "tag-keep"),
     "audit_discard": ("Audit: broken file deleted", "tag-delete"),
+    "audit_tidy": ("Audit: file fixed", "tag-keep"),
+    "audit_disc": ("Audit: disc image extracted", "tag-move"),
+    "intake_reject": ("Intake: release rejected", "tag-delete"),
+    "intake_sample": ("Intake: sample deleted", "tag-delete"),
+    "intake_fix": ("Intake: file fixed", "tag-keep"),
     "rule_orphaned": ("Rule retired (target gone)", "tag-muted"),
     "keep": ("Keep", "tag-keep"),
     "orphan": ("Orphan", "tag-orphan"),
@@ -274,6 +279,14 @@ def create_app() -> Flask:
             return render_template("error.html", message=str(e)), 500
         except Exception:
             return ("An unexpected error occurred. Check the server log.", 500)
+
+    @app.template_filter("fromjson")
+    def fromjson(value):
+        import json as jsonlib
+        try:
+            return jsonlib.loads(value or "[]")
+        except ValueError:
+            return []
 
     @app.template_filter("humansize")
     def humansize(value):
@@ -777,6 +790,28 @@ def create_app() -> Flask:
             log.warning(f"Release fixes failed: {e}")
         finally:
             release_maintenance_lock()
+
+    @app.route("/audit/files/<part_id>/disc-title", methods=["POST"])
+    @login_required
+    def audit_disc_title(part_id):
+        """Choose which title of a disc image is the film; it is extracted at the next run."""
+        import json as jsonlib
+        from mediadecay.models import AuditFile
+        chosen = request.form.get("title", type=int)
+        db = get_session()
+        try:
+            row = db.query(AuditFile).filter(AuditFile.part_id == part_id).one_or_none()
+            ids = {c["id"] for c in jsonlib.loads(row.disc_candidates or "[]")} if row else set()
+            if row is None or row.status != "disc_choice" or chosen not in ids:
+                flash("That isn't a title this disc offered.", "error")
+            else:
+                row.disc_choice = chosen
+                db.commit()
+                flash(f"{row.title}: title {chosen} will be extracted at the next maintenance run "
+                      "(or run the audit from the Maintenance page).")
+        finally:
+            db.close()
+        return redirect(url_for("audit_page"))
 
     @app.route("/audit/files/<part_id>/discard", methods=["POST"])
     @login_required

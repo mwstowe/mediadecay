@@ -224,6 +224,7 @@ The audit works without them and skips what they're needed for:
 | ffmpeg / ffprobe | line counts, broken files, audio clips, frames | media-video/ffmpeg |
 | mkvtoolnix | writing languages into MKV files | media-video/mkvtoolnix |
 | whisper.cpp + a multilingual model | listening for the audio language | app-accessibility/whisper-cpp, app-accessibility/whisper-cpp-model-base (stowe-verlay) |
+| MakeMKV | extracting disc images | media-video/makemkv |
 | tesseract + language data | text in the picture | app-text/tesseract, app-text/tessdata_fast (with `l10n_fr l10n_es l10n_pt l10n_de l10n_it l10n_ja`) |
 
 Users' Plex tokens come from your Plex account automatically; tokens in the config
@@ -269,10 +270,23 @@ judged the same on arrival as later:
   Every rewrite goes to a temporary file, is verified (reads, same length, same number
   of video, audio and subtitle tracks, decodes at the end) and only then swapped in. If
   anything is off, the file is left as it was.
+- **Disc images** (an `.iso`, or a folder with `BDMV` or `VIDEO_TS`): Plex can't play
+  them, so MakeMKV reads the disc and **one title** is extracted to an MKV, nothing
+  re-encoded. For a movie (Radarr) the title is the one that matches the runtime Radarr
+  expects; titles of the same length count as one film (the one with most tracks wins).
+  If several titles fit (a theatrical and an extended cut) it does not guess: the disc is
+  left alone and the candidates are listed (with `--disc-title N` you pick one; in the
+  library, on the Audit page). `intake.disc_ambiguous: longest` takes the longest instead.
+  The MKV is named for the disc and its quality (`Film (2015) Remux-2160p.mkv`). TV discs
+  are only extracted when you give the title with `--disc-title`. The disc goes to the
+  holding folder afterwards.
 - **Held originals.** A file whose content was replaced (FLAC, `.m2ts`) is moved to a
   holding folder outside the libraries for `holding_days` (7), then purged by the
   nightly run. The Audit page lists them with a **Restore** button, which puts the
   original back and holds the file that replaced it.
+
+The audit extracts disc images in the library too, one disc a night (each takes an hour
+or more); a disc waiting for its title shows under Needs attention on the Audit page.
 
 The audit applies the same fixes to files already in the library, once per file: up to
 200 files a night are looked at, and at most 5 of the slow ones (a FLAC conversion or a
@@ -399,6 +413,9 @@ intake:                  # all optional; the defaults are shown
     flac_to_ac3: true
     m2ts_to_mkv: true
     repair_mp4: true
+    extract_discs: true  # disc images (.iso, BDMV, VIDEO_TS) to MKV, with MakeMKV
+  staging_dir: /data/mediadecay-staging   # where a disc's MKV is made; default: "staging" next to the database
+  disc_ambiguous: hold   # hold | longest: when several titles could be the film
   fix_library: true      # the audit applies these fixes to existing files too
   holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
   holding_days: 7        # 0: keep no copy of a replaced original
@@ -517,7 +534,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.12.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.13.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

@@ -271,3 +271,74 @@ def test_a_disc_folders_clips_are_not_remuxed(db, tmp_path, monkeypatch, minutes
     folder = make(tmp_path / "a" / "b" / "Disc", {"BDMV/STREAM/00001.m2ts": 1000})
     intake.run_intake(folder, "radarr")
     assert called == []
+
+
+# --- disc images at intake ---
+
+def _disc_release(tmp_path, name="Movie.2020.BluRay-GRP"):
+    return make(tmp_path / "a" / "b" / name, {"Movie (2020) BR-DISK.iso": 1000})
+
+
+def test_a_movie_disc_is_extracted_and_held(tmp_path, minutes, clean, monkeypatch):
+    from mediadecay import config, discs
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held")}
+    folder = _disc_release(tmp_path)
+    iso = os.path.join(folder, "Movie (2020) BR-DISK.iso")
+    seen = {}
+
+    def extract(source, expected, dest_dir=None, title_id=None, dry_run=False):
+        seen.update(source=source, expected=expected, title_id=title_id)
+        out = os.path.join(folder, "Movie (2020) Remux-1080p.mkv")
+        open(out, "wb").write(b"mkv")
+        return discs.Extraction(ok=True, output=out, actions=["extracted title 0"])
+    monkeypatch.setattr(discs, "extract", extract)
+    title = intake.Title("radarr", "5", "Movie", runtime_seconds=110 * 60)
+    monkeypatch.setattr(intake, "identify", lambda n, c: title)
+
+    result = intake.run_intake(folder, "radarr")
+
+    assert seen == {"source": iso, "expected": 110 * 60, "title_id": None}
+    assert "Movie (2020) BR-DISK.iso: extracted title 0" in result.actions
+    assert not os.path.exists(iso), "the ISO moved to the holding folder"
+    from mediadecay import holding
+    (held,) = holding.entries()
+    assert held["name"].endswith(".iso") and held["replaced_by"].endswith("Remux-1080p.mkv")
+
+
+def test_a_disc_that_needs_a_choice_is_left_alone_and_described(tmp_path, minutes, clean, monkeypatch):
+    from mediadecay import discs
+    folder = _disc_release(tmp_path)
+    cut = discs.DiscTitle(id=1, seconds=7200, size=5e9, chapters=9, source="00001.mpls")
+    monkeypatch.setattr(discs, "extract", lambda *a, **k: discs.Extraction(
+        needs_choice=True, candidates=[cut], actions=["the disc needs a choice: several titles fit"]))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+
+    result = intake.run_intake(folder, "radarr")
+
+    assert os.path.exists(os.path.join(folder, "Movie (2020) BR-DISK.iso"))
+    assert any("needs a choice" in a for a in result.actions) and any("title 1 (00001.mpls)" in a for a in result.actions)
+
+
+def test_a_tv_disc_waits_for_a_title_number(tmp_path, minutes, clean, monkeypatch):
+    from mediadecay import discs
+    folder = _disc_release(tmp_path, "Show.S01.DISC1-GRP")
+    called = []
+    monkeypatch.setattr(discs, "extract", lambda *a, **k: called.append(k) or discs.Extraction(ok=False))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+
+    result = intake.run_intake(folder, "sonarr")
+    assert called == [] and any("--disc-title" in a for a in result.actions)
+
+    intake.run_intake(folder, "sonarr", disc_title=3)
+    assert called and called[0]["title_id"] == 3
+
+
+def test_a_dry_run_extracts_no_disc(tmp_path, minutes, clean, monkeypatch):
+    from mediadecay import discs
+    folder = _disc_release(tmp_path)
+    monkeypatch.setattr(discs, "extract", lambda source, expected, dest_dir=None, title_id=None, dry_run=False:
+                        discs.Extraction(ok=True, actions=[f"would extract (dry_run={dry_run})"]))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    result = intake.run_intake(folder, "radarr", dry_run=True)
+    assert os.path.exists(os.path.join(folder, "Movie (2020) BR-DISK.iso"))
+    assert any("dry_run=True" in a for a in result.actions)

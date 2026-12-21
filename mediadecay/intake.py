@@ -22,7 +22,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 
-from mediadecay import checks, fixes
+from mediadecay import checks, discs, fixes, holding
 from mediadecay import config as _config
 
 log = logging.getLogger(__name__)
@@ -317,7 +317,7 @@ def apply(result: Result, dry_run=False) -> Result:
 
 def _log(result: Result):
     """Record what was done in the action log (never fails the intake)."""
-    if not (result.rejected or result.samples):
+    if not (result.rejected or result.samples or result.actions):
         return
     try:
         from mediadecay.db import session_scope
@@ -326,7 +326,8 @@ def _log(result: Result):
         with session_scope() as s:
             s.add(ActionLog(
                 media_title=(result.title.title if result.title else name),
-                action_taken="intake_reject" if result.rejected else "intake_sample",
+                action_taken=("intake_reject" if result.rejected
+                              else "intake_sample" if result.samples else "intake_fix"),
                 details=json.dumps({"release": name, "category": result.category,
                                     "samples": [os.path.basename(p) for p, _ in result.samples],
                                     "findings": [f"{f.kind}: {f.detail}" for f in result.findings],
@@ -335,7 +336,33 @@ def _log(result: Result):
         log.info(f"Intake: could not write the action log: {e}")
 
 
-def run_intake(path, category=None, dry_run=False) -> Result:
+def _extract_discs(result: Result, path, category, title, dry_run, disc_title=None):
+    """Make an MKV of each disc image in a release (movies; a TV disc only when a title
+    is given), and hold the disc. A disc that can't be chosen is reported, not guessed."""
+    if not (fixes.enabled("extract_discs") and category in VIDEO_CATEGORIES and _safe_target(path)):
+        return
+    for source in discs.disc_sources(path):
+        name = os.path.basename(source.rstrip("/"))
+        if category != "radarr" and disc_title is None:
+            result.actions.append(f"{name}: a disc in a TV category; extract it with "
+                                  f"`mediadecay-intake --category {category} --disc-title N`")
+            continue
+        ex = discs.extract(source, title.runtime_seconds if title else None, title_id=disc_title,
+                           dry_run=dry_run)
+        result.actions += [f"{name}: {a}" for a in ex.actions]
+        if ex.error:
+            result.actions.append(f"{name}: could not extract ({ex.error})")
+        for t in ex.candidates if ex.needs_choice else []:
+            result.actions.append(f"  {t.label}")
+        if ex.ok and not dry_run:
+            try:
+                for held in discs.held_paths(source):
+                    holding.hold(held, f"disc extracted to {os.path.basename(ex.output)}", replaced_by=ex.output)
+            except OSError as e:
+                result.actions.append(f"{name}: extracted, but could not hold the disc image: {e}")
+
+
+def run_intake(path, category=None, dry_run=False, disc_title=None) -> Result:
     """Check a download and act on it; the result says what was found and done."""
     cfg = settings(category)
     if not cfg["enabled"] or not os.path.exists(path):
@@ -361,6 +388,8 @@ def run_intake(path, category=None, dry_run=False) -> Result:
             done = fixes.tidy(video, dry_run=dry_run, only={"strip_tags", "flac_to_ac3", "m2ts_to_mkv"})
             result.actions += [f"{os.path.basename(video)}: {a}" for a in done.actions]
             result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
+    if not result.rejected:
+        _extract_discs(result, path, category, title, dry_run, disc_title)
     if not dry_run:
         _log(result)
     return result
@@ -403,6 +432,8 @@ def main(argv=None):
     parser.add_argument("--category", default=None,
                         help="sonarr, radarr or medusa (default: SABnzbd's SAB_CAT)")
     parser.add_argument("--dry-run", action="store_true", help="report only; change nothing")
+    parser.add_argument("--disc-title", type=int, default=None,
+                        help="extract this title of a disc image (a TV disc, or one that needs a choice)")
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -415,7 +446,7 @@ def main(argv=None):
         print(f"{sys.argv[0]}: no such path: {args.path}", file=sys.stderr)
         return 2
     try:
-        result = run_intake(args.path, category, dry_run=args.dry_run)
+        result = run_intake(args.path, category, dry_run=args.dry_run, disc_title=args.disc_title)
     except Exception as e:
         print(f"Intake failed: {e}", file=sys.stderr)
         return 1

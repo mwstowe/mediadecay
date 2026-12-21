@@ -463,3 +463,21 @@ def test_held_originals_are_listed_and_can_be_restored(db, client, tmp_path):
 
     r = _post(client, "/audit/holding/restore", id=held["id"])
     assert r.status_code == 302 and codecs(path, "audio") == ["flac"]
+
+
+def test_a_disc_title_can_be_chosen_on_the_audit_page(db, client):
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="7", rating_key="7", title="Film", status="disc_choice", file_path="/m/f.iso",
+                        size=1, disc_candidates=json.dumps([{"id": 0, "label": "title 0: 2:00:00"},
+                                                           {"id": 3, "label": "title 3: 2:20:00"}])))
+
+    page = client.get("/audit").get_data(as_text=True)
+    assert "title 3: 2:20:00" in page and "Extract this one" in page
+
+    r = _post(client, "/audit/files/7/disc-title", title="3")
+    assert r.status_code == 302
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().disc_choice == 3
+    _post(client, "/audit/files/7/disc-title", title="9")
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().disc_choice == 3, "a title the disc didn't offer is refused"

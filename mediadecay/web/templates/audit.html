@@ -96,6 +96,14 @@ release is never fetched again, and replace the file.</p>
         <input type="hidden" name="status" value="{{ status or '' }}">
         <button class="btn btn-danger btn-sm" title="Delete this file and stop {{ f.source_app | capitalize }} fetching it again"
           onclick="return confirm('Delete {{ f.title | e }}? The file is removed and {{ f.source_app | capitalize }} won\'t fetch it again (episode {{ 'ignored' if f.source_app == 'medusa' else 'unmonitored' }}). Use Fix… under Wrong releases instead to replace it.')">Delete file</button>
+      </form>{% endif %}
+      {% if f.status == "disc_choice" and f.disc_candidates %}
+      <form method="post" action="{{ url_for('audit_disc_title', part_id=f.part_id) }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <select name="title">
+          {% for c in f.disc_candidates | fromjson %}<option value="{{ c.id }}" {% if f.disc_choice == c.id %}selected{% endif %}>{{ c.label }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm">Extract this one</button>
       </form>{% endif %}</td>
   </tr>
   {% endfor %}

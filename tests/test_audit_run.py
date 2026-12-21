@@ -1382,3 +1382,96 @@ def test_a_dry_run_audit_only_reports_the_fixes(db, engine_mod, fake, monkeypatc
     assert calls == [("/media/1.mkv", True, True)] and report.tidied
     with db.readonly_session() as s:
         assert s.query(ActionLog).filter(ActionLog.action_taken == "audit_tidy").count() == 0
+
+
+# --- disc images in the library ---
+
+def _iso_video(pid=1, key=100):
+    part = Part(pid, [A(11, "eng")], [])
+    part.file = f"/media/Film {pid} BR-DISK.iso"
+    return Video(key, f"Film {pid}", [part])
+
+
+def _disc_env(monkeypatch, tmp_path, outcome):
+    from mediadecay import discs
+    calls = []
+    held = []
+    monkeypatch.setattr(discs, "available", lambda: True)
+
+    def extract(source, expected, dest_dir=None, title_id=None, dry_run=False):
+        calls.append((source, title_id, dry_run))
+        return outcome(source)
+    monkeypatch.setattr(discs, "extract", extract)
+    monkeypatch.setattr(discs, "held_paths", lambda source: [source])
+    monkeypatch.setattr(audit.holding, "hold", lambda p, why, replaced_by=None: held.append((p, replaced_by)))
+    return calls, held
+
+
+def test_a_disc_image_is_extracted_held_and_forgotten(db, engine_mod, fake, monkeypatch, tmp_path):
+    from mediadecay import discs
+    calls, held = _disc_env(monkeypatch, tmp_path, lambda s: discs.Extraction(
+        ok=True, output="/media/Film 1 Remux-1080p.mkv", actions=["extracted title 0"]))
+    fake({"Anime": [_iso_video()]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert calls == [("/media/Film 1 BR-DISK.iso", None, False)]
+    assert held == [("/media/Film 1 BR-DISK.iso", "/media/Film 1 Remux-1080p.mkv")]
+    assert report.tidied == [("Film 1", "extracted title 0")] and _files(db) == {}
+
+
+def test_a_disc_that_needs_a_choice_is_listed_and_the_choice_used(db, engine_mod, fake, monkeypatch, tmp_path):
+    from mediadecay import discs
+    cut = discs.DiscTitle(id=4, seconds=7000, size=5e9, chapters=9, source="00004.mpls")
+    state = {"ok": False}
+
+    def outcome(source):
+        if state["ok"]:
+            return discs.Extraction(ok=True, output="/media/x.mkv", actions=["extracted title 4"])
+        return discs.Extraction(needs_choice=True, candidates=[cut],
+                                actions=["the disc needs a choice: several titles fit"])
+    calls, held = _disc_env(monkeypatch, tmp_path, outcome)
+    fake({"Anime": [_iso_video()]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert _files(db) == {"1": "disc_choice"}
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert json.loads(row.disc_candidates)[0]["id"] == 4
+    assert report.attention and report.attention[0][1] == "disc_choice"
+    # tonight, nothing changes and nothing is repeated in the report
+    again = audit.run_audit()
+    assert again.attention == [] and len(calls) == 2
+    # the choice made on the Audit page is used at the next run
+    with db.session_scope() as s:
+        s.query(AuditFile).one().disc_choice = 4
+    state["ok"] = True
+    audit.run_audit()
+    assert calls[-1][1] == 4 and _files(db) == {}
+
+
+def test_one_disc_a_night(db, engine_mod, fake, monkeypatch, tmp_path):
+    from mediadecay import discs
+    calls, held = _disc_env(monkeypatch, tmp_path, lambda s: discs.Extraction(error="MakeMKV failed"))
+    fake({"Anime": [_iso_video(1, 100), _iso_video(2, 200)]})
+    _rule(db)
+
+    audit.run_audit()
+
+    assert len(calls) == 1 and _files(db) == {"1": "disc_image", "2": "disc_image"}
+    with db.readonly_session() as s:
+        notes = {r.part_id: r.note for r in s.query(AuditFile).all()}
+    assert "couldn't extract the disc: MakeMKV failed" in notes["1"] and "waiting for a night" in notes["2"]
+
+
+def test_discs_can_be_switched_off(db, engine_mod, fake, monkeypatch, tmp_path):
+    from mediadecay import config, discs
+    config.get_config()["intake"] = {"fixes": {"extract_discs": False}}
+    calls, held = _disc_env(monkeypatch, tmp_path, lambda s: discs.Extraction(ok=True))
+    fake({"Anime": [_iso_video()]})
+    _rule(db)
+    audit.run_audit()
+    assert calls == [] and _files(db) == {"1": "disc_image"}

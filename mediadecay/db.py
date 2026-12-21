@@ -184,6 +184,8 @@ def _migrate():
         _add_col("audit_files", "audio_checked", "BOOLEAN", "0")
         _add_col("audit_files", "picture_text", "TEXT", "NULL")
         _add_col("audit_files", "tidied", "BOOLEAN", "0")
+        _add_col("audit_files", "disc_candidates", "TEXT", "NULL")
+        _add_col("audit_files", "disc_choice", "INTEGER", "NULL")
         _add_col("release_fixes", "delete_anyway", "BOOLEAN", "0")
         _add_col("audit_files", "source_app", "VARCHAR", "NULL")
         _add_col("audit_files", "source_title_id", "VARCHAR", "NULL")

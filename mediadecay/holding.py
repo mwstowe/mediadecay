@@ -38,12 +38,18 @@ def days() -> int:
         return DEFAULT_DAYS
 
 
+def _size(path) -> int:
+    if os.path.isdir(path):
+        return sum(os.path.getsize(os.path.join(r, n)) for r, _d, names in os.walk(path) for n in names)
+    return os.path.getsize(path)
+
+
 def hold(path, reason, replaced_by=None) -> str | None:
     """Move `path` into the holding folder (or delete it when holding_days is 0).
     Returns where it went, or None when it was deleted. Raises OSError when the move
     fails, so the caller can leave the original where it is."""
     if days() == 0:
-        os.remove(path)
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
         return None
     day = datetime.now().strftime("%Y-%m-%d")
     folder = os.path.join(holding_dir(), day)
@@ -54,7 +60,7 @@ def hold(path, reason, replaced_by=None) -> str | None:
     while os.path.exists(dest) or os.path.exists(dest + SIDECAR):
         n += 1
         dest = os.path.join(folder, f"{n}-{name}")
-    size = os.path.getsize(path)
+    size = _size(path)
     shutil.move(path, dest)
     with open(dest + SIDECAR, "w") as f:
         json.dump({"original": os.path.abspath(path), "reason": reason, "size": size,

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
+from mediadecay import discs, holding
 from mediadecay import fixes as file_fixes
 from mediadecay import ocr, progress, speech, tagging
 # The file checks are shared with the intake of new downloads (checks.py).
@@ -42,7 +43,8 @@ NO_PREFERRED_AUDIO = ("report", "accept")
 BURNED_FIXES = ("ignore", "list", "auto")
 BURNED_BLOCKS = ("never", "per_title")
 # Statuses that need attention, for the Audit page and the nightly email.
-ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken")
+ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken",
+             "disc_image", "disc_choice")
 MAX_AUDIO_CHOICES = 3
 MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
@@ -63,6 +65,8 @@ OCR_PER_RUN = 100
 # rewrites among them (a FLAC conversion or a remux), per run.
 TIDY_PER_RUN = 200
 HEAVY_TIDY_PER_RUN = 5
+# Disc images (.iso) extracted in the library, per run: each takes an hour or more.
+DISC_PER_RUN = 1
 
 # --- languages ---------------------------------------------------------------
 
@@ -480,6 +484,7 @@ class AuditReport:
     ocr_checks: int = 0
     tidy_visits: int = 0
     heavy_tidied: int = 0
+    discs: int = 0
     tidied: list = field(default_factory=list)           # (title, what was done), this run
     tags_written: list = field(default_factory=list)     # (title, changes), this run
     renamed: list = field(default_factory=list)          # (show, [episodes]) asked to rename
@@ -561,6 +566,8 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
          look=True, tidy=True) -> bool:
     if full or row is None:
         return True
+    if tidy and getattr(row, "status", None) in ("disc_image", "disc_choice") and _fixing_library():
+        return True  # a disc image waiting to be extracted
     if tidy and not getattr(row, "tidied", False) and _fixing_library():
         return True  # not looked at for fixes yet (the per-run limit lets the rest wait)
     if uses_original(rule) and getattr(row, "original_language", None) != original:
@@ -600,7 +607,7 @@ def _fixing_library() -> bool:
     from mediadecay.config import get_config
     try:
         cfg = get_config().get("intake") or {}
-        return bool(cfg.get("fix_library", True)) and any(file_fixes.enabled(f) for f in file_fixes.FIXES[:3])
+        return bool(cfg.get("fix_library", True)) and any(file_fixes.enabled(f) for f in file_fixes.LIBRARY_FIXES)
     except Exception:  # no readable config (a bare unit test): leave the library alone
         return False
 
@@ -1029,6 +1036,9 @@ def _write_corrections(video, part, title, fixes, keep, dry_run, report):
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
                 original=None, sources=None, typical_ms=None):
     part_id = str(part.id)
+    if (part.file or "").lower().endswith(".iso"):
+        _audit_disc(video, part, rule, title, row, now, dry_run, report, sources)
+        return
     replaced = row is not None and not _same_file(row, part)
     if replaced:
         # A new file under the same Plex part (an upgrade saved at the same path):
@@ -1208,6 +1218,92 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.release_languages = src.get("languages")
 
 
+def _movie_seconds(video, source) -> float | None:
+    """How long the film should be: Radarr's runtime, else Plex's."""
+    try:
+        if source and source.get("app") == "radarr":
+            from mediadecay.clients import arr
+            runtime = (arr._call("radarr", "get", f"movie/{int(source['title_id'])}") or {}).get("runtime")
+            if runtime:
+                return runtime * 60.0
+    except Exception as e:
+        log.info(f"Audit: no runtime from Radarr: {e}")
+    duration = getattr(video, "duration", None)
+    return duration / 1000.0 if duration else None
+
+
+def _audit_disc(video, part, rule, title, row, now, dry_run, report, sources):
+    """A disc image in the library: Plex can't play it. Extract the film to an MKV (one
+    disc a night), hold the .iso for a few days, and tell the app. A disc with several
+    likely titles waits for a choice on the Audit page."""
+    status, note, candidates = "disc_image", "a disc image: Plex can't play it", None
+    same = row is not None and _same_file(row, part)
+    choice = getattr(row, "disc_choice", None) if same else None
+    if not file_fixes.enabled("extract_discs") or not _fixing_library():
+        note += "; extracting discs is switched off"
+    elif not discs.available():
+        note += "; MakeMKV isn't installed"
+    elif report.discs >= DISC_PER_RUN:
+        note += "; waiting for a night with room"
+    else:
+        report.discs += 1
+        source = None
+        if sources is not None:
+            try:
+                source = sources.of(part.file)
+            except Exception as e:
+                log.info(f"Audit: no source for {part.file}: {e}")
+        progress.detail(f"extracting {os.path.basename(part.file)}")
+        ex = discs.extract(part.file, _movie_seconds(video, source), title_id=choice, dry_run=dry_run)
+        if ex.ok:
+            report.tidied.append((title, "; ".join(ex.actions)))
+            if not dry_run:
+                try:
+                    for p in discs.held_paths(part.file):
+                        holding.hold(p, f"disc extracted to {os.path.basename(ex.output)}", replaced_by=ex.output)
+                except OSError as e:
+                    report.errors.append(f"{title}: extracted, but could not hold the disc image: {e}")
+                with session_scope() as s:
+                    s.add(ActionLog(media_title=title, plex_rating_key=str(video.ratingKey),
+                                    action_taken="audit_disc",
+                                    details=json.dumps({"disc": part.file, "mkv": ex.output,
+                                                        "actions": ex.actions})))
+                    s.query(AuditFile).filter(AuditFile.part_id == str(part.id)).delete()
+                if source:
+                    try:
+                        from mediadecay import releases
+                        releases.rescan(source)
+                    except Exception as e:
+                        report.errors.append(f"{title}: could not tell {source.get('app')}: {e}")
+            return
+        if ex.needs_choice:
+            status, note = "disc_choice", ex.actions[0]
+            candidates = [{"id": t.id, "label": t.label} for t in ex.candidates]
+        elif ex.error:
+            note = f"couldn't extract the disc: {ex.error}"
+    changed = row is None or row.status != status or (row.note or "") != note
+    report.audited += 1
+    report.statuses[status] += 1
+    if changed:
+        report.attention.append((title, status, note))
+    if dry_run:
+        return
+    with session_scope() as s:
+        rec = s.execute(select(AuditFile).where(AuditFile.part_id == str(part.id))).scalar_one_or_none()
+        if rec is None:
+            rec = AuditFile(part_id=str(part.id))
+            s.add(rec)
+        rec.rating_key, rec.title = str(video.ratingKey), title
+        rec.file_path, rec.size = part.file, part.size
+        rec.rule_id, rec.rule_updated_at = rule.id, rule.updated_at
+        rec.status, rec.note = status, note
+        rec.audio_stream_id = rec.subtitle_stream_id = None
+        rec.audited_at, rec.foreign, rec.audio_checked = now, None, True
+        rec.disc_candidates = json.dumps(candidates) if candidates else None
+        if not same:
+            rec.disc_choice = None
+
+
 def _record_broken(video, part, rule, title, row, now, dry_run, report, sources, reason,
                    integrity):
     """A broken file: reported, its source looked up for a fix, no tracks set."""
@@ -1324,6 +1420,8 @@ STATUS_LABELS = {
     "untagged": "can't tell (untagged)",
     "original_unknown": "original language unknown",
     "broken": "broken file",
+    "disc_image": "disc image",
+    "disc_choice": "disc: choose the title",
 }
 _LIST_LIMIT = 25
 

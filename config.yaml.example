@@ -95,6 +95,9 @@ maintenance:
 #     flac_to_ac3: true      # the original is held for holding_days
 #     m2ts_to_mkv: true      # lossless remux; the original is held
 #     repair_mp4: true
+#     extract_discs: true    # disc images (.iso, BDMV, VIDEO_TS) to MKV with MakeMKV
+#   staging_dir: /data/mediadecay-staging   # where a disc's MKV is made
+#   disc_ambiguous: hold     # hold | longest: when several titles could be the film
 #   fix_library: true        # the audit applies the fixes to existing files too
 #   holding_dir: /data/mediadecay-holding   # outside the Plex libraries
 #   holding_days: 7          # 0: keep no copy

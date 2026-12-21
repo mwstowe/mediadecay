@@ -215,6 +215,10 @@ class AuditFile(Base):
     picture_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Fixes (fixes.py: title, FLAC, remux) have been applied or found unneeded for this file.
     tidied: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A disc image (.iso) in the library: its candidate titles ([{"id", "label"}]) when the
+    # audit can't tell which is the film, and the title chosen on the Audit page.
+    disc_candidates: Mapped[str | None] = mapped_column(Text, nullable=True)
+    disc_choice: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
     # and where the file came from in the managing app.
     foreign: Mapped[str | None] = mapped_column(Text, nullable=True)
