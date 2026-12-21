@@ -153,7 +153,8 @@ def identify(name, category) -> Title | None:
         m = re.search(r"^(?P<show>.+?)[ ._-]+S(?P<s>\d{1,2})E(?P<e>\d{1,3})", name, re.I)
         if not m:
             return None
-        wanted = _normal(m.group("show"))
+        # "Attack.on.Titan.Season.3.S03E02": the show is what comes before "Season 3"
+        wanted = _normal(re.sub(r"[ ._-]+season[ ._-]*\d+$", "", m.group("show"), flags=re.I))
         for show in medusa.get_all_shows():
             if _normal(show.get("title")) == wanted:
                 slug = show.get("id", {}).get("slug") if isinstance(show.get("id"), dict) else None

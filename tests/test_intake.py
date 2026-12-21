@@ -221,3 +221,13 @@ def test_category_names():
     assert intake.category_of("tv-sonarr") == "sonarr"
     assert intake.category_of("Radarr") == "radarr"
     assert intake.category_of("books") == "books" and intake.category_of("") is None
+
+
+def test_medusa_names_with_a_season_word_are_identified(monkeypatch):
+    from mediadecay.clients import medusa
+    monkeypatch.setattr(medusa, "get_all_shows", lambda: [
+        {"title": "Attack on Titan", "id": {"slug": "tvdb267440"}, "runtime": 24}])
+
+    t = intake.identify("Attack.on.Titan.Season.3.S03E02.Pain.720p.AMZN.WEB-DL-ViSTA", "medusa")
+
+    assert (t.title_id, t.episodes, t.season, t.runtime_seconds) == ("tvdb267440", ["s03e02"], 3, 1440)
