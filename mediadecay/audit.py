@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
+from mediadecay import fixes as file_fixes
 from mediadecay import ocr, progress, speech, tagging
 # The file checks are shared with the intake of new downloads (checks.py).
 from mediadecay.checks import BROKEN_MIN_TYPICAL, BROKEN_SHORT, _DAMAGED, broken_reason  # noqa: F401
@@ -58,6 +59,10 @@ DETECT_PER_RUN = 100
 TAG_CHECKS_PER_RUN = 600
 # Files whose picture is read for burned-in text (ocr.check, ~45 s each), per run.
 OCR_PER_RUN = 100
+# Library files looked at for fixes (the title tag, FLAC, .m2ts: fixes.py), and the slow
+# rewrites among them (a FLAC conversion or a remux), per run.
+TIDY_PER_RUN = 200
+HEAVY_TIDY_PER_RUN = 5
 
 # --- languages ---------------------------------------------------------------
 
@@ -473,6 +478,9 @@ class AuditReport:
     detections: int = 0
     tag_checks: int = 0
     ocr_checks: int = 0
+    tidy_visits: int = 0
+    heavy_tidied: int = 0
+    tidied: list = field(default_factory=list)           # (title, what was done), this run
     tags_written: list = field(default_factory=list)     # (title, changes), this run
     renamed: list = field(default_factory=list)          # (show, [episodes]) asked to rename
     open_problems: int = 0
@@ -482,7 +490,7 @@ class AuditReport:
     @property
     def has_news(self) -> bool:
         return bool(self.attention or self.selections or self.subtitles_added or self.errors
-                    or self.foreign or self.renamed)
+                    or self.foreign or self.renamed or self.tidied)
 
 
 def _utcnow_naive() -> datetime:
@@ -550,9 +558,11 @@ def _parts(video):
 
 
 def _due(part, rule, row, selections, users, full, now, original=None, listen=True,
-         look=True) -> bool:
+         look=True, tidy=True) -> bool:
     if full or row is None:
         return True
+    if tidy and not getattr(row, "tidied", False) and _fixing_library():
+        return True  # not looked at for fixes yet (the per-run limit lets the rest wait)
     if uses_original(rule) and getattr(row, "original_language", None) != original:
         return True
     if row.rule_id != rule.id or (row.rule_updated_at or datetime.min) < rule.updated_at:
@@ -582,6 +592,53 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
             if row.subtitle_stream_id and not (sel and sel.subtitle_set_at):
                 return True
     return False
+
+
+def _fixing_library() -> bool:
+    """Library files are tidied (fixes.py) unless `intake.fix_library` is false or every
+    fix is switched off."""
+    from mediadecay.config import get_config
+    try:
+        cfg = get_config().get("intake") or {}
+        return bool(cfg.get("fix_library", True)) and any(file_fixes.enabled(f) for f in file_fixes.FIXES[:3])
+    except Exception:  # no readable config (a bare unit test): leave the library alone
+        return False
+
+
+def _tidy(video, part, row, title, report, sources, dry_run):
+    """Apply the fixes to a library file once (the title tag, FLAC, .m2ts). Returns the
+    Tidied result, or None when nothing was tried (not due, or the night's limit)."""
+    if not part.file or not _fixing_library() or report.tidy_visits >= TIDY_PER_RUN:
+        return None
+    if row is not None and getattr(row, "tidied", False) and _same_file(row, part):
+        return None
+    report.tidy_visits += 1
+    heavy_ok = report.heavy_tidied < HEAVY_TIDY_PER_RUN
+    source = None
+    if part.file.lower().endswith(".m2ts") and sources is not None:
+        try:
+            source = sources.of(part.file)  # before the file gets another name
+        except Exception as e:
+            log.info(f"Audit: no source for {part.file}: {e}")
+    progress.detail(f"looking at {os.path.basename(part.file)} for fixes")
+    done = file_fixes.tidy(part.file, dry_run=dry_run, allow_heavy=heavy_ok)
+    if done.audio_changed:
+        report.heavy_tidied += 1
+    if done.actions:
+        report.tidied.append((title, "; ".join(done.actions)))
+        if not dry_run:
+            with session_scope() as s:
+                s.add(ActionLog(media_title=title, plex_rating_key=str(video.ratingKey),
+                                action_taken="audit_tidy",
+                                details=json.dumps({"file": part.file, "now": done.path,
+                                                    "actions": done.actions})))
+            if done.path_changed and source:
+                try:
+                    from mediadecay import releases
+                    releases.rescan(source)
+                except Exception as e:
+                    report.errors.append(f"{title}: could not tell {source.get('app')} about the new file: {e}")
+    return done
 
 
 def _kept_burned(row) -> str | None:
@@ -986,6 +1043,9 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
                        broken, integrity)
         return
+    tidied = _tidy(video, part, row, title, report, sources, dry_run)
+    if tidied is not None and not dry_run and (tidied.audio_changed or tidied.path_changed):
+        return  # the file's tracks or name changed: the next run audits it fresh
     detected, audio_detected, audio_checked = _detect_untagged(video, part, row, report)
     fixes = _corrections(part, detected)
     audio_detected = _write_corrections(video, part, title, fixes, audio_detected, dry_run, report)
@@ -1121,7 +1181,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audio_detected = audio_detected
         rec.audio_checked = audio_checked
         rec.picture_text = picture_text
-        if fixes and not dry_run and part.file:
+        if tidied is not None and not dry_run and not tidied.deferred and not tidied.blocked:
+            rec.tidied = True
+        elif replaced or row is None:
+            rec.tidied = False
+        if (fixes or (tidied is not None and tidied.size_changed)) and not dry_run and part.file:
             try:  # a tag written into the file may change its size: still the same file
                 rec.size = os.path.getsize(part.file)
             except OSError:
@@ -1226,7 +1290,8 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                 work = [p for p in _parts(video)
                         if _due(p, rule, files.get(str(p.id)), selections, users, full, now,
                                 original, listen=report.tag_checks < TAG_CHECKS_PER_RUN,
-                                look=report.ocr_checks < OCR_PER_RUN)]
+                                look=report.ocr_checks < OCR_PER_RUN,
+                                tidy=report.tidy_visits < TIDY_PER_RUN)]
                 if not work:
                     continue
                 video.reload()
@@ -1297,6 +1362,9 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
         lines.append(f"Files with a TBA title {'to be ' if report.dry_run else ''}renamed ({n}):")
         lines += _capped(report.renamed, lambda r: f"{r[0]}: {', '.join(r[1][:5])}"
                          + (f" and {len(r[1]) - 5} more" if len(r[1]) > 5 else ""), bullet)
+    if report.tidied:
+        lines.append(f"Files {verb}fixed ({len(report.tidied)}):")
+        lines += _capped(report.tidied, lambda t: f"{t[0]}: {t[1]}", bullet)
     if report.tags_written:
         lines.append(f"Audio languages written into files ({len(report.tags_written)}):")
         lines += _capped(report.tags_written, lambda w: f"{w[0]}: {w[1]}", bullet)

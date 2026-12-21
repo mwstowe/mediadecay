@@ -258,6 +258,26 @@ judged the same on arrival as later:
   VIDEO_TS) and other categories are left alone.
 - Each check is `reject`, `warn` or `off`, per category if you like (see Configuration).
   The action log and the nightly email say what was done.
+- **Fixes** on what passes (each can be switched off, see Configuration):
+  - the title tag is cleared (MKV segment title; MP4 title and comment), which release
+    groups use for advertising;
+  - FLAC audio tracks become AC-3 (192k stereo, 448k surround; more than six channels
+    are reduced to 5.1), and everything else in the file is copied unchanged;
+  - an `.m2ts` file (a raw Blu-ray stream) is remuxed to MKV with mkvmerge, nothing
+    re-encoded;
+  - an MP4 that doesn't open is rewritten to repair its header, before the checks.
+  Every rewrite goes to a temporary file, is verified (reads, same length, same number
+  of video, audio and subtitle tracks, decodes at the end) and only then swapped in. If
+  anything is off, the file is left as it was.
+- **Held originals.** A file whose content was replaced (FLAC, `.m2ts`) is moved to a
+  holding folder outside the libraries for `holding_days` (7), then purged by the
+  nightly run. The Audit page lists them with a **Restore** button, which puts the
+  original back and holds the file that replaced it.
+
+The audit applies the same fixes to files already in the library, once per file: up to
+200 files a night are looked at, and at most 5 of the slow ones (a FLAC conversion or a
+remux). After a remux, Sonarr, Radarr or Medusa is asked to rescan the title. Turn this
+off with `intake.fix_library: false`.
 
 In the library, the audit flags files that are just a sample (under 15% of the show's
 usual length) and replaces them: the file is deleted and the app searches again,
@@ -374,10 +394,21 @@ intake:                  # all optional; the defaults are shown
     tail: reject         # decodes at the end; video in the last 5%
     spot: reject         # decodes at four points through the file
     junk: reject         # executables; archives that did not extract
+  fixes:                 # true | false
+    strip_tags: true     # clear the title (and an MP4's comment)
+    flac_to_ac3: true
+    m2ts_to_mkv: true
+    repair_mp4: true
+  fix_library: true      # the audit applies these fixes to existing files too
+  holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
+  holding_days: 7        # 0: keep no copy of a replaced original
   categories:            # per-category overrides
     medusa:
       checks: {spot: warn}
 ```
+
+Keep the holding folder outside the Plex libraries, on the same disk as the media when
+you can (moving a file in is then instant).
 
 ### Maintenance
 
@@ -486,7 +517,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.11.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.12.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.
@@ -601,7 +632,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
 | Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete removal rules with triggers |
-| Audit | Audit rules; wrong releases with Fix…; blocks MediaDecay made, with Unblock; files that need attention, with Delete file for broken ones |
+| Audit | Audit rules; wrong releases with Fix…; blocks MediaDecay made, with Unblock; files that need attention, with Delete file for broken ones; held originals, with Restore |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |

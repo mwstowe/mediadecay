@@ -326,6 +326,12 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
     progress.step(f"8/{total} cleaning up rules")
     # 8. Always clean up orphaned rules.
     result.orphaned_rules = cleanup_orphaned_rules()
+    if not dry_run:  # originals MediaDecay replaced (FLAC, .m2ts) are kept a few days
+        try:
+            from mediadecay import holding
+            holding.purge()
+        except Exception as e:
+            log.warning(f"Purging the holding folder failed: {e}")
 
     progress.step(f"9/{total} Leaving Soon banners")
     # 9. Reflect pending confirmations in the optional "Leaving Soon" poster banner

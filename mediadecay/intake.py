@@ -22,7 +22,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 
-from mediadecay import checks
+from mediadecay import checks, fixes
 from mediadecay import config as _config
 
 log = logging.getLogger(__name__)
@@ -346,10 +346,38 @@ def run_intake(path, category=None, dry_run=False) -> Result:
             title = identify(os.path.basename(path.rstrip("/")), category)
         except Exception as e:
             log.info(f"Intake: could not identify {path}: {e}")
+    videos = _tidyable(path, category)
+    if not dry_run:  # an MP4 with a bad header would be rejected as unreadable: repair it first
+        for video in videos:
+            fixed = fixes.repair_mp4(video) if fixes.enabled("repair_mp4") else None
+            if fixed:
+                _note_fix(video, fixed)
     result = apply(check(path, category, title), dry_run=dry_run)
+    if not result.rejected:
+        sample_paths = {p for p, _ in result.samples}
+        for video in _tidyable(path, category):
+            if video in sample_paths or not os.path.exists(video):
+                continue
+            done = fixes.tidy(video, dry_run=dry_run, only={"strip_tags", "flac_to_ac3", "m2ts_to_mkv"})
+            result.actions += [f"{os.path.basename(video)}: {a}" for a in done.actions]
+            result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
     if not dry_run:
         _log(result)
     return result
+
+
+def _tidyable(path, category) -> list[str]:
+    """The video files fixes may touch: those of a video category's release, never a
+    disc folder's clips."""
+    if category not in VIDEO_CATEGORIES or not _safe_target(path):
+        return []
+    if os.path.isdir(path):
+        return [] if checks.is_disc_folder(path) else [p for p, _ in checks.video_files(path)]
+    return [path] if os.path.splitext(path)[1].lower() in checks.VIDEO_EXTENSIONS else []
+
+
+def _note_fix(video, what):
+    log.info(f"Intake: {os.path.basename(video)}: {what}")
 
 
 # --- the command ---

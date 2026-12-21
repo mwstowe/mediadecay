@@ -231,3 +231,43 @@ def test_medusa_names_with_a_season_word_are_identified(monkeypatch):
     t = intake.identify("Attack.on.Titan.Season.3.S03E02.Pain.720p.AMZN.WEB-DL-ViSTA", "medusa")
 
     assert (t.title_id, t.episodes, t.season, t.runtime_seconds) == ("tvdb267440", ["s03e02"], 3, 1440)
+
+
+# --- fixes at intake (real files) ---
+
+@pytest.mark.skipif(not all(__import__("shutil").which(t) for t in ("ffmpeg", "ffprobe", "mkvmerge", "mkvpropedit")),
+                    reason="needs ffmpeg and mkvtoolnix")
+def test_intake_tidies_what_it_lets_through(db, tmp_path):
+    import subprocess
+    from mediadecay import config, holding
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held")}
+    folder = tmp_path / "a" / "b" / "Show.S01E01.720p-GRP"
+    folder.mkdir(parents=True)
+    path = folder / "Show.S01E01.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x120:rate=10",
+                    "-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-c:a", "flac",
+                    "-metadata", "title=Ad", str(path)], check=True)
+
+    result = intake.run_intake(str(folder), "sonarr")
+
+    assert not result.rejected
+    assert [a.split(": ", 1)[1] for a in result.actions] == ["cleared the title", "converted 1 FLAC track(s) to AC-3"]
+    assert len(holding.entries()) == 1
+
+
+def test_a_rejected_release_is_not_tidied(db, tmp_path, monkeypatch, minutes):
+    called = []
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no audio stream")
+    monkeypatch.setattr(intake.fixes, "tidy", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"x.mkv": 1000})
+    assert intake.run_intake(folder, "sonarr").rejected and called == []
+
+
+def test_a_disc_folders_clips_are_not_remuxed(db, tmp_path, monkeypatch, minutes, clean):
+    called = []
+    monkeypatch.setattr(intake.fixes, "tidy", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    folder = make(tmp_path / "a" / "b" / "Disc", {"BDMV/STREAM/00001.m2ts": 1000})
+    intake.run_intake(folder, "radarr")
+    assert called == []

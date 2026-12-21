@@ -438,3 +438,28 @@ def test_a_broken_file_can_be_deleted_from_needs_attention(db, client, monkeypat
     _post(client, "/audit/files/8/discard")
     _post(client, "/audit/files/9/discard")
     assert done == ["9"]
+
+
+def test_the_version_is_shown(client):
+    from importlib.metadata import version
+    page = client.get("/config").get_data(as_text=True)
+    assert f"MediaDecay {version('mediadecay')}" in page
+    assert f"MediaDecay {version('mediadecay')}" in client.get("/audit").get_data(as_text=True), "in the footer"
+
+
+def test_held_originals_are_listed_and_can_be_restored(db, client, tmp_path):
+    import shutil
+    if not all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "mkvmerge")):
+        pytest.skip("needs ffmpeg and mkvtoolnix")
+    from mediadecay import config, fixes, holding
+    from tests.test_fixes import codecs, make
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held")}
+    path = make(tmp_path / "a.mkv", audio="flac")
+    fixes.tidy(path)
+    (held,) = holding.entries()
+
+    page = client.get("/audit").get_data(as_text=True)
+    assert "Held originals" in page and "a.mkv" in page and "Restore" in page
+
+    r = _post(client, "/audit/holding/restore", id=held["id"])
+    assert r.status_code == 302 and codecs(path, "audio") == ["flac"]

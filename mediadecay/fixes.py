@@ -1,0 +1,326 @@
+"""Fixes for a media file, used by the intake of new downloads and by the audit of the
+library, so a file is tidied the same way on arrival and later:
+
+- strip_tags: clear the title (MKV: the segment title; MP4: title and comment tags),
+  which release groups use for advertising;
+- flac_to_ac3: convert FLAC audio tracks to AC-3 (the video and all other tracks are
+  copied), because FLAC is decoded on one thread and many players struggle with it;
+- m2ts_to_mkv: remux a raw Blu-ray stream into MKV with mkvmerge (nothing is
+  re-encoded);
+- repair_mp4: rewrite an MP4 that doesn't read.
+
+Every rewrite goes to a temporary file in the same folder, is verified (readable,
+the same length and the same number of video, audio and subtitle tracks, decodes at
+the end), and only then swapped in. The original goes to the holding folder
+(holding.py) when the content changed; a metadata-only change keeps no copy.
+"""
+import json
+import logging
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+
+from mediadecay import checks, holding
+from mediadecay import config as _config
+
+log = logging.getLogger(__name__)
+
+FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "repair_mp4")
+AC3_BITRATE = {"stereo": "192k", "surround": "448k"}
+LENGTH_TOLERANCE = 0.01   # of the length, at least two seconds
+REWRITE_TIMEOUT = 4 * 3600
+
+
+def enabled(name) -> bool:
+    return bool(((_config.get_config().get("intake") or {}).get("fixes") or {}).get(name, True))
+
+
+@dataclass
+class Tidied:
+    path: str
+    actions: list = field(default_factory=list)
+    audio_changed: bool = False   # the file's tracks changed: Plex must read it again
+    path_changed: bool = False    # the file is now at `path` (it was renamed)
+    size_changed: bool = False
+    blocked: list = field(default_factory=list)  # fixes that could not be done, and why
+    deferred: bool = False        # a slow fix is due but its nightly allowance is used up
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.actions)
+
+
+def _probe(path) -> dict | None:
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path],
+                           capture_output=True, text=True, timeout=300, check=False)
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return data if r.returncode == 0 and data.get("streams") else None
+
+
+def _kinds(info) -> dict:
+    counts = {"video": 0, "audio": 0, "subtitle": 0}
+    for s in info.get("streams", []):
+        kind = s.get("codec_type")
+        if kind in counts and not (s.get("disposition") or {}).get("attached_pic"):
+            counts[kind] += 1
+    return counts
+
+
+def _duration(info) -> float:
+    try:
+        return float((info.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        return 0.0
+
+
+def _temp(path, ext=None) -> str:
+    folder, name = os.path.split(path)
+    base, old = os.path.splitext(name)
+    return os.path.join(folder, f".mediadecay-{os.getpid()}-{base}{ext or old}")
+
+
+def _verify(source_info, out) -> str | None:
+    """Why `out` isn't a faithful copy of the source (or just broken), else None."""
+    info = _probe(out)
+    if info is None:
+        return "the new file doesn't read"
+    if source_info is not None:
+        before, after = _duration(source_info), _duration(info)
+        if abs(before - after) > max(2.0, LENGTH_TOLERANCE * before):
+            return f"its length changed ({before:.0f}s to {after:.0f}s)"
+        if _kinds(source_info) != _kinds(info):
+            return f"its tracks changed ({_kinds(source_info)} to {_kinds(info)})"
+    problem = checks.broken_reason(out)
+    return f"the new file is damaged ({problem})" if problem else None
+
+
+def _swap(path, tmp, new_path=None, keep_original=True, reason="") -> None:
+    """Put `tmp` in place of `path` (at `new_path` when the name changes). With
+    `keep_original` the old file goes to the holding folder first."""
+    target = new_path or path
+    try:
+        shutil.copymode(path, tmp)
+        st = os.stat(path)
+        if os.geteuid() == 0:
+            os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    if keep_original:
+        held = holding.hold(path, reason, replaced_by=target if new_path else None)
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            if held:  # put the original back
+                shutil.move(held, path)
+                try:
+                    os.remove(held + holding.SIDECAR)
+                except OSError:
+                    pass
+            raise
+    else:
+        os.replace(tmp, target)
+
+
+def _room(path) -> bool:
+    """Is there room next to `path` for a rewritten copy of it?"""
+    try:
+        return shutil.disk_usage(os.path.dirname(path) or ".").free > os.path.getsize(path) * 1.2 + 2 * 1024 ** 3
+    except OSError:
+        return False
+
+
+def _run(cmd, timeout=REWRITE_TIMEOUT):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _cleanup(tmp):
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    except OSError:
+        pass
+
+
+# --- the fixes ---
+
+def strip_tags(path, info, dry_run=False) -> str | None:
+    """Clear the title (and comment in MP4). Returns what was done, or None."""
+    ext = os.path.splitext(path)[1].lower()
+    tags = {k.lower(): v for k, v in ((info.get("format") or {}).get("tags") or {}).items()}
+    if ext == ".mkv":
+        if not (tags.get("title") or "").strip():
+            return None
+        if dry_run:
+            return "would clear the title"
+        r = _run(["mkvpropedit", path, "-e", "info", "-d", "title"], timeout=600)
+        return "cleared the title" if r.returncode == 0 else None
+    if ext in (".mp4", ".m4v"):
+        if not ((tags.get("title") or "").strip() or (tags.get("comment") or "").strip()):
+            return None
+        if dry_run:
+            return "would clear the title and comment"
+        tmp = _temp(path)
+        try:
+            r = _run(["AtomicParsley", path, "--title", "", "--comment", "", "-o", tmp], timeout=1800)
+            if r.returncode != 0 or not os.path.exists(tmp):
+                return None
+            if _verify(info, tmp):
+                return None
+            _swap(path, tmp, keep_original=False)
+            return "cleared the title and comment"
+        finally:
+            _cleanup(tmp)
+    return None
+
+
+def flac_to_ac3(path, info, dry_run=False) -> str | None:
+    """Convert FLAC audio tracks to AC-3; the rest is copied. Returns what was done."""
+    if os.path.splitext(path)[1].lower() not in (".mkv", ".mp4", ".m4v"):
+        return None
+    audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
+    flac = [i for i, s in enumerate(audio) if (s.get("codec_name") or "").lower() == "flac"]
+    if not flac:
+        return None
+    if dry_run:
+        return f"would convert {len(flac)} FLAC track(s) to AC-3"
+    if not _room(path):
+        log.info(f"Not enough free space next to {path} to convert its FLAC")
+        return None
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0", "-c", "copy",
+           "-map_metadata", "0", "-map_chapters", "0"]
+    for i in flac:
+        channels = int(audio[i].get("channels") or 2)
+        cmd += [f"-c:a:{i}", "ac3",
+                f"-b:a:{i}", AC3_BITRATE["stereo"] if channels <= 2 else AC3_BITRATE["surround"]]
+        if channels > 6:
+            cmd += [f"-ac:a:{i}", "6"]  # AC-3 has at most 5.1
+    tmp = _temp(path)
+    cmd.append(tmp)
+    try:
+        r = _run(cmd)
+        if r.returncode != 0 or not os.path.exists(tmp):
+            log.info(f"FLAC conversion failed for {path}: {(r.stderr or '').strip()[-200:]}")
+            return None
+        problem = _verify(info, tmp)
+        if problem:
+            log.info(f"FLAC conversion of {path} not used: {problem}")
+            return None
+        _swap(path, tmp, reason="FLAC converted to AC-3")
+        return f"converted {len(flac)} FLAC track(s) to AC-3"
+    finally:
+        _cleanup(tmp)
+
+
+def m2ts_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
+    """Remux a raw Blu-ray stream (.m2ts) into MKV, nothing re-encoded. Returns
+    (what was done, the new path), or None."""
+    if os.path.splitext(path)[1].lower() != ".m2ts":
+        return None
+    new = os.path.splitext(path)[0] + ".mkv"
+    if os.path.exists(new):
+        return None
+    if dry_run:
+        return "would remux to MKV", new
+    if not _room(path):
+        log.info(f"Not enough free space next to {path} to remux it")
+        return None
+    tmp = _temp(path, ".mkv")
+    try:
+        r = _run(["mkvmerge", "-o", tmp, path])
+        if r.returncode not in (0, 1) or not os.path.exists(tmp):  # 1: warnings only
+            log.info(f"Remux of {path} failed: {(r.stdout or r.stderr or '').strip()[-200:]}")
+            return None
+        problem = _verify(info, tmp)
+        if problem:
+            log.info(f"Remux of {path} not used: {problem}")
+            return None
+        _swap(path, tmp, new_path=new, reason="remuxed from .m2ts to MKV")
+        return "remuxed to MKV", new
+    finally:
+        _cleanup(tmp)
+
+
+def repair_mp4(path, dry_run=False) -> str | None:
+    """Rewrite an MP4 that doesn't read (a bad header) without re-encoding."""
+    if os.path.splitext(path)[1].lower() not in (".mp4", ".m4v") or _probe(path) is not None:
+        return None
+    if dry_run:
+        return "would try to repair the MP4 header"
+    tmp = _temp(path)
+    try:
+        r = _run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0", "-c", "copy", tmp])
+        if r.returncode != 0 or not os.path.exists(tmp) or _verify(None, tmp):
+            return None
+        _swap(path, tmp, keep_original=False)
+        return "repaired the MP4 header"
+    finally:
+        _cleanup(tmp)
+
+
+# --- all of them ---
+
+def needs_heavy(path, info=None) -> bool:
+    """Does `path` need a slow fix (FLAC conversion, remux)? Cheap to ask."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".m2ts":
+        return enabled("m2ts_to_mkv")
+    if ext in (".mkv", ".mp4", ".m4v") and enabled("flac_to_ac3"):
+        info = info or _probe(path) or {}
+        return any((s.get("codec_name") or "").lower() == "flac" for s in info.get("streams", [])
+                   if s.get("codec_type") == "audio")
+    return False
+
+
+def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
+    """Apply the enabled fixes to one file, in order: the title, FLAC, then the
+    remux. `only`: limit to these fix names. `allow_heavy`: False leaves the slow
+    ones (FLAC conversion, remux) undone and says so in `deferred`. Never raises for
+    a file it can't fix."""
+    result = Tidied(path=path)
+    if not os.path.isfile(path):
+        return result
+
+    def wanted(name):
+        return enabled(name) and (only is None or name in only)
+
+    try:
+        info = _probe(path)
+        if info is None:
+            if wanted("repair_mp4"):
+                done = repair_mp4(path, dry_run)
+                if done:
+                    result.actions.append(done)
+                    result.size_changed = True
+            return result
+        if wanted("strip_tags"):
+            done = strip_tags(path, info, dry_run)
+            if done:
+                result.actions.append(done)
+                result.size_changed = True
+                if not dry_run:
+                    info = _probe(path) or info
+        heavy = (wanted("flac_to_ac3") or wanted("m2ts_to_mkv")) and needs_heavy(path, info)
+        if heavy and not allow_heavy:
+            result.deferred = True
+        if wanted("flac_to_ac3") and not result.deferred:
+            done = flac_to_ac3(path, info, dry_run)
+            if done:
+                result.actions.append(done)
+                result.audio_changed = True
+                if not dry_run:
+                    info = _probe(path) or info
+        if wanted("m2ts_to_mkv") and not result.deferred:
+            done = m2ts_to_mkv(path, info, dry_run)
+            if done:
+                result.actions.append(done[0])
+                result.path_changed = result.audio_changed = True
+                if not dry_run:
+                    result.path = done[1]
+    except Exception as e:  # a fix must never break an import or an audit
+        log.warning(f"Could not tidy {path}: {e}")
+        result.blocked.append(str(e))
+    return result

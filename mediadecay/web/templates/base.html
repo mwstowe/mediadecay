@@ -117,6 +117,7 @@ document.addEventListener('click', function(e) {
 {% endif %}
 {% endwith %}
 {% block content %}{% endblock %}
+{% if session.get('authed') %}<p style="color:#888;font-size:0.8rem;margin-top:2rem;">MediaDecay {{ app_version }}</p>{% endif %}
 </div>
 </body>
 </html>

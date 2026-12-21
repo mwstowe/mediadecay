@@ -1,0 +1,185 @@
+"""File fixes (title tags, FLAC to AC-3, .m2ts to MKV) and the holding folder, on real
+(tiny) media files made with ffmpeg."""
+import json
+import os
+import shutil
+import subprocess
+from datetime import datetime, timedelta
+
+import pytest
+
+from mediadecay import fixes, holding
+
+TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "mkvmerge", "mkvpropedit", "AtomicParsley"))
+pytestmark = pytest.mark.skipif(not TOOLS, reason="needs ffmpeg, mkvtoolnix and AtomicParsley")
+
+
+@pytest.fixture
+def cfg(db, tmp_path):
+    from mediadecay import config
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held"), "holding_days": 7}
+    return config.get_config()["intake"]
+
+
+def make(path, audio="aac", title=None, container=None, channels=2):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x120:rate=10",
+           "-f", "lavfi", "-i", f"sine=duration=4:sample_rate=48000", "-ac", str(channels),
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", audio]
+    if title:
+        cmd += ["-metadata", f"title={title}", "-metadata", f"comment={title}"]
+    if container:
+        cmd += ["-f", container]
+    subprocess.run(cmd + [str(path)], check=True)
+    return str(path)
+
+
+def codecs(path, kind):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", kind[0], "-show_entries",
+                          "stream=codec_name", "-of", "csv=p=0", path], capture_output=True, text=True).stdout
+    return out.split()
+
+
+def title_of(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=title", "-of", "csv=p=0", path],
+                         capture_output=True, text=True).stdout.strip()
+    return out
+
+
+def test_the_title_of_an_mkv_is_cleared(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", title="Downloaded from adsite.example")
+    assert title_of(path)
+
+    done = fixes.tidy(path)
+
+    assert done.actions == ["cleared the title"] and not title_of(path)
+    assert holding.entries() == [], "a tag change keeps no copy"
+
+
+def test_the_title_and_comment_of_an_mp4_are_cleared(cfg, tmp_path):
+    path = make(tmp_path / "a.mp4", title="Ad")
+    assert title_of(path)
+
+    done = fixes.tidy(path)
+
+    assert done.actions == ["cleared the title and comment"] and not title_of(path)
+    assert codecs(path, "video") == ["h264"]
+
+
+def test_flac_becomes_ac3_and_the_original_is_held(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="flac", channels=6)
+    original_size = os.path.getsize(path)
+
+    done = fixes.tidy(path)
+
+    assert done.actions == ["converted 1 FLAC track(s) to AC-3"] and done.audio_changed
+    assert codecs(path, "audio") == ["ac3"] and codecs(path, "video") == ["h264"]
+    (held,) = holding.entries()
+    assert held["size"] == original_size and held["original"] == path and "FLAC" in held["reason"]
+    assert codecs(held["path"], "audio") == ["flac"]
+    assert not [n for n in os.listdir(tmp_path) if n.startswith(".mediadecay")], "no temp files left"
+
+
+def test_other_audio_tracks_are_left_alone(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="aac")
+    assert fixes.tidy(path).actions == [] and codecs(path, "audio") == ["aac"]
+
+
+def test_nothing_is_kept_when_holding_is_off(cfg, tmp_path):
+    cfg["holding_days"] = 0
+    path = make(tmp_path / "a.mkv", audio="flac")
+    fixes.tidy(path)
+    assert codecs(path, "audio") == ["ac3"] and holding.entries() == []
+
+
+def test_m2ts_is_remuxed_to_mkv_and_the_original_held(cfg, tmp_path):
+    path = make(tmp_path / "Movie.m2ts", audio="ac3", container="mpegts")
+
+    done = fixes.tidy(path)
+
+    new = str(tmp_path / "Movie.mkv")
+    assert done.actions == ["remuxed to MKV"] and done.path == new and done.path_changed
+    assert os.path.exists(new) and not os.path.exists(path)
+    assert codecs(new, "video") == ["h264"] and codecs(new, "audio") == ["ac3"]
+    (held,) = holding.entries()
+    assert held["replaced_by"] == new
+
+
+def test_a_dry_run_changes_nothing(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="flac", title="Ad")
+    before = os.path.getsize(path)
+
+    done = fixes.tidy(path, dry_run=True)
+
+    assert done.actions == ["would clear the title", "would convert 1 FLAC track(s) to AC-3"]
+    assert os.path.getsize(path) == before and codecs(path, "audio") == ["flac"]
+
+
+def test_slow_fixes_wait_when_the_nights_allowance_is_used(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="flac", title="Ad")
+
+    done = fixes.tidy(path, allow_heavy=False)
+
+    assert done.deferred and done.actions == ["cleared the title"]
+    assert codecs(path, "audio") == ["flac"]
+
+
+def test_a_fix_can_be_switched_off(cfg, tmp_path):
+    cfg["fixes"] = {"flac_to_ac3": False}
+    path = make(tmp_path / "a.mkv", audio="flac")
+    assert fixes.tidy(path).actions == [] and codecs(path, "audio") == ["flac"]
+
+
+def test_a_failed_conversion_leaves_the_file_alone(cfg, tmp_path, monkeypatch):
+    path = make(tmp_path / "a.mkv", audio="flac")
+    monkeypatch.setattr(fixes, "_verify", lambda info, out: "its length changed")
+    done = fixes.tidy(path)
+    assert done.actions == [] and codecs(path, "audio") == ["flac"] and holding.entries() == []
+    assert not [n for n in os.listdir(tmp_path) if n.startswith(".mediadecay")]
+
+
+# --- the holding folder ---
+
+def test_restoring_puts_the_original_back_and_holds_the_converted_file(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="flac")
+    fixes.tidy(path)
+    (held,) = holding.entries()
+
+    note = holding.restore(held["id"])
+
+    assert codecs(path, "audio") == ["flac"] and "ac3" not in codecs(path, "audio")
+    assert "held instead" in note
+    (now,) = holding.entries()
+    assert codecs(now["path"], "audio") == ["ac3"]
+
+
+def test_restoring_a_remux_holds_the_new_mkv(cfg, tmp_path):
+    path = make(tmp_path / "Movie.m2ts", audio="ac3", container="mpegts")
+    fixes.tidy(path)
+    (held,) = holding.entries()
+
+    holding.restore(held["id"])
+
+    assert os.path.exists(path) and not os.path.exists(str(tmp_path / "Movie.mkv"))
+
+
+def test_old_originals_are_purged(cfg, tmp_path):
+    path = make(tmp_path / "a.mkv", audio="flac")
+    fixes.tidy(path)
+    (held,) = holding.entries()
+
+    assert holding.purge() == 0 and os.path.exists(held["path"])
+    assert holding.purge(now=datetime.now() + timedelta(days=8)) == 1
+    assert holding.entries() == [] and not os.path.exists(held["path"])
+    assert not os.path.exists(os.path.dirname(held["path"])), "the empty day folder goes too"
+
+
+def test_restoring_something_purged_is_an_error(cfg):
+    with pytest.raises(ValueError):
+        holding.restore("2026-01-01/gone.mkv")
+
+
+def test_the_holding_folder_defaults_next_to_the_database(db):
+    from mediadecay import config
+    config.get_config().pop("intake", None)
+    assert holding.holding_dir().endswith("holding") and holding.days() == 7
+    assert json.dumps(holding.entries()) == "[]"

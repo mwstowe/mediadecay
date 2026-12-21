@@ -213,6 +213,8 @@ class AuditFile(Base):
     audio_checked: Mapped[bool] = mapped_column(Boolean, default=False)
     # Text burned into the picture (ocr.check): {"subtitles": lang, "credits": lang, ...}
     picture_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Fixes (fixes.py: title, FLAC, remux) have been applied or found unneeded for this file.
+    tidied: Mapped[bool] = mapped_column(Boolean, default=False)
     # Phase 2: why the release looks wrong ({"signals": [...], "languages": [...]}),
     # and where the file came from in the managing app.
     foreign: Mapped[str | None] = mapped_column(Text, nullable=True)

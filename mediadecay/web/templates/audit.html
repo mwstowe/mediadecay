@@ -103,4 +103,27 @@ release is never fetched again, and replace the file.</p>
 {% else %}
 <p>Nothing needs attention.</p>
 {% endif %}
+
+{% if held %}
+<h2 style="margin-top:2rem;">Held originals</h2>
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;">Files MediaDecay replaced (a FLAC converted to AC-3, an
+.m2ts remuxed to MKV) are kept for a few days outside the libraries. Restoring puts the original back and holds
+the file that replaced it.</p>
+<table>
+  <tr><th>File</th><th>Why</th><th>Size</th><th>Held</th><th>Purged</th><th></th></tr>
+  {% for h in held %}
+  <tr>
+    <td>{{ h.name }}<br><small style="color:#aaa;">{{ h.original }}</small></td><td>{{ h.reason }}</td>
+    <td>{{ h.size | humansize if h.size else "" }}</td>
+    <td style="font-size:0.85rem;">{{ h.held_at.strftime('%Y-%m-%d %H:%M') }}</td>
+    <td style="font-size:0.85rem;">{{ h.expires.strftime('%Y-%m-%d') }}</td>
+    <td><form method="post" action="{{ url_for('holding_restore') }}" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="id" value="{{ h.id }}">
+      <button class="btn btn-sm" onclick="return confirm('Put the original back? The file that replaced it is held instead.')">Restore</button>
+    </form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
 {% endblock %}

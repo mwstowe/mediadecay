@@ -168,6 +168,15 @@ def _save_yaml_rt(path, data):
         _rt_yaml().dump(data, f)
 
 
+def _app_version() -> str:
+    """The installed MediaDecay version (shown in the footer and on the Config page)."""
+    try:
+        from importlib.metadata import version
+        return version("mediadecay")
+    except Exception:
+        return "unknown"
+
+
 def create_app() -> Flask:
     load_config()
     init_db()
@@ -230,6 +239,10 @@ def create_app() -> Flask:
     @app.context_processor
     def _inject_csrf():
         return {"csrf_token": _get_csrf_token}
+
+    @app.context_processor
+    def _inject_version():
+        return {"app_version": _app_version()}
 
     @app.context_processor
     def _inject_running():
@@ -684,7 +697,25 @@ def create_app() -> Flask:
         return render_template("audit.html", rules=rules, counts=counts, problems=problems,
                                status=status, rule_filter=rule_filter,
                                labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION,
-                               wrong=releases.wrong_releases(), blocks=releases.blocks())
+                               wrong=releases.wrong_releases(), blocks=releases.blocks(),
+                               held=_held_originals())
+
+    def _held_originals():
+        from mediadecay import holding
+        try:
+            return holding.entries()
+        except OSError:
+            return []
+
+    @app.route("/audit/holding/restore", methods=["POST"])
+    @login_required
+    def holding_restore():
+        from mediadecay import holding
+        try:
+            flash(holding.restore(request.form.get("id", "")))
+        except (ValueError, OSError) as e:
+            flash(f"Could not restore: {e}", "error")
+        return redirect(url_for("audit_page"))
 
     # --- Audit phase 2: wrong releases ----------------------------------------
 

@@ -242,6 +242,20 @@ def unblock(block_id: int):
                         details=json.dumps({"app": rec.app, "group": rec.group})))
 
 
+def rescan(source) -> None:
+    """Ask the managing app to look at a title's folder again (a file there was renamed
+    or replaced), so it finds the new file and drops the old one."""
+    app = source.get("app")
+    if app == "sonarr":
+        arr._call("sonarr", "post", "command", json={"name": "RescanSeries",
+                                                      "seriesId": int(source["title_id"])})
+    elif app == "radarr":
+        arr._call("radarr", "post", "command", json={"name": "RescanMovie",
+                                                      "movieId": int(source["title_id"])})
+    elif app == "medusa":
+        medusa.refresh_show(source["title_id"])
+
+
 # --- fixes ---
 
 def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=False,

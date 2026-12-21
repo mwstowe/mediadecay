@@ -1285,3 +1285,100 @@ def test_a_fix_that_is_no_longer_needed_is_closed(db, engine_mod, fake):
     with db.readonly_session() as s:
         assert s.query(AuditFile).one().foreign is None
         assert {f.state for f in s.query(ReleaseFix).all()} == {"done"}
+
+
+# --- fixes for library files (title tag, FLAC, .m2ts) ---
+
+def _tidy_calls(monkeypatch, results):
+    from mediadecay.fixes import Tidied
+    calls = []
+
+    def tidy(path, dry_run=False, only=None, allow_heavy=True):
+        calls.append((path, dry_run, allow_heavy))
+        return results.pop(0) if results else Tidied(path=path)
+    monkeypatch.setattr(audit.file_fixes, "tidy", tidy)
+    return calls
+
+
+def test_a_library_file_is_looked_at_for_fixes_once(db, engine_mod, fake, monkeypatch):
+    calls = _tidy_calls(monkeypatch, [])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    audit.run_audit()
+    audit.run_audit()
+
+    assert calls == [("/media/1.mkv", False, True)]
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().tidied is True
+
+
+def test_a_title_fix_is_reported_and_logged(db, engine_mod, fake, monkeypatch):
+    from mediadecay.fixes import Tidied
+    _tidy_calls(monkeypatch, [Tidied(path="/media/1.mkv", actions=["cleared the title"], size_changed=True)])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert report.tidied == [("Show A", "cleared the title")]
+    assert any("fixed (1)" in line for line in audit.summary_lines(report))
+    with db.readonly_session() as s:
+        assert s.query(ActionLog).filter(ActionLog.action_taken == "audit_tidy").count() == 1
+        assert s.query(AuditFile).one().tidied is True
+
+
+def test_a_file_whose_tracks_changed_is_audited_again_next_run(db, engine_mod, fake, monkeypatch):
+    from mediadecay.fixes import Tidied
+    _tidy_calls(monkeypatch, [Tidied(path="/media/1.mkv", actions=["converted 1 FLAC track(s) to AC-3"],
+                                     audio_changed=True)])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    first = audit.run_audit()
+    assert first.audited == 0 and _files(db) == {}, "nothing recorded until it is read again"
+    second = audit.run_audit()
+
+    assert second.audited == 1 and _files(db) == {"1": "ok"}
+
+
+def test_slow_fixes_wait_for_the_nights_allowance(db, engine_mod, fake, monkeypatch):
+    from mediadecay.fixes import Tidied
+    monkeypatch.setattr(audit, "HEAVY_TIDY_PER_RUN", 0)
+    calls = _tidy_calls(monkeypatch, [Tidied(path="/media/1.mkv", deferred=True), Tidied(path="/media/1.mkv")])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    audit.run_audit()
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().tidied is False, "not done: tried again"
+    audit.run_audit()
+
+    assert [c[2] for c in calls] == [False, False]
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().tidied is True
+
+
+def test_fixing_the_library_can_be_switched_off(db, engine_mod, fake, monkeypatch):
+    from mediadecay import config
+    config.get_config()["intake"] = {"fix_library": False}
+    calls = _tidy_calls(monkeypatch, [])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    audit.run_audit()
+
+    assert calls == []
+
+
+def test_a_dry_run_audit_only_reports_the_fixes(db, engine_mod, fake, monkeypatch):
+    from mediadecay.fixes import Tidied
+    calls = _tidy_calls(monkeypatch, [Tidied(path="/media/1.mkv", actions=["would clear the title"])])
+    fake({"Anime": [dual()]})
+    _rule(db)
+
+    report = audit.run_audit(dry_run=True)
+
+    assert calls == [("/media/1.mkv", True, True)] and report.tidied
+    with db.readonly_session() as s:
+        assert s.query(ActionLog).filter(ActionLog.action_taken == "audit_tidy").count() == 0
