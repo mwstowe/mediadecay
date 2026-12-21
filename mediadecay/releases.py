@@ -244,11 +244,13 @@ def unblock(block_id: int):
 
 # --- fixes ---
 
-def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=False) -> int:
+def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=False,
+              keep_release=False) -> int:
     """Queue replacing one file (from its AuditFile row). A replacement must have none
     of `bad_languages` (the other market's) and, when `want_languages` is given (a
-    wrong-audio file), one of those or a language the app couldn't tell. Returns the
-    fix id."""
+    wrong-audio file), one of those or a language the app couldn't tell. `keep_release`:
+    don't blocklist the file's release (a sample was imported from a good release).
+    Returns the fix id."""
     with session_scope() as s:
         existing = s.execute(select(ReleaseFix).where(
             ReleaseFix.part_id == audit_file.part_id,
@@ -263,7 +265,9 @@ def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=Fal
                          release_name=audit_file.release_name, group=audit_file.release_group,
                          bad_languages=",".join(sorted(bad_languages)) or None,
                          want_languages=",".join(sorted(want_languages)) or None,
-                         delete_anyway=delete_anyway, state="queued")
+                         delete_anyway=delete_anyway, state="queued",
+                         blocklisted=keep_release,
+                         note="not blocklisted: only a sample was imported" if keep_release else None)
         s.add(fix)
         s.flush()
         return fix.id
@@ -564,8 +568,10 @@ def fix_entry(entry, parts=None) -> list[int]:
                 continue
             s.expunge(row)
         if row.status == "broken":
+            sample = (row.note or "").startswith("a sample")  # nothing wrong with the release
             ids.append(queue_fix(row, want_languages=_want_languages(row),
-                                 delete_anyway=_rule_setting(row, "broken_files") == "delete_now"))
+                                 delete_anyway=sample or _rule_setting(row, "broken_files") == "delete_now",
+                                 keep_release=sample))
         elif row.foreign:
             ids.append(queue_fix(row, bad_languages=f["languages"]))
         else:

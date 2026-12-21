@@ -539,6 +539,24 @@ def test_the_rule_decides_whether_a_broken_file_waits_for_a_replacement(apps, db
     assert not any(c[0] == "profile" for c in apps.calls), "no group block for a broken file"
 
 
+def test_a_sample_in_the_library_is_replaced_without_blocklisting_its_release(apps, db):
+    """Only a sample was imported from a good release: delete it, search, keep the release."""
+    _audit_row(db, status="broken", foreign=None,
+               note="a sample: only 0.5 min, the show's episodes are 24")
+    apps.releases = []  # nothing offered
+
+    (entry,) = releases.wrong_releases()
+    releases.fix_entry(entry)
+    releases.run_fixes()
+
+    assert ("delete_file", "sonarr", 501) in apps.calls, "no waiting for a replacement"
+    assert ("search", "sonarr", (9005,)) in apps.calls
+    assert not any(c[0] in ("failed", "mark_failed") for c in apps.calls), "the release is not blocklisted"
+    with db.readonly_session() as s:
+        fix = s.query(ReleaseFix).one()
+        assert fix.blocklisted
+
+
 # --- text in the picture (phase 3) ---
 
 def test_picture_signals():

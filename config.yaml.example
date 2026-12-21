@@ -77,5 +77,22 @@ maintenance:
   excluded_libraries:
     - "3D Movies"
 
+# Optional: check new downloads before Sonarr, Radarr or Medusa imports them. SABnzbd
+# and rqm call `mediadecay-intake <folder> --category sonarr|radarr|medusa` (defaults
+# shown). A check is "reject" (the release is deleted, and Sonarr/Radarr blocklist
+# it and search again), "warn" (reported only) or "off".
+# intake:
+#   enabled: true
+#   samples: delete          # delete | warn | off: sample videos inside a release
+#   checks:
+#     readable: reject       # opens, with video and audio
+#     duration: reject       # far shorter than the show's or movie's runtime
+#     tail: reject           # decodes at the end, video in the last 5%
+#     spot: reject           # decodes at four points through the file
+#     junk: reject           # executables; archives that did not extract
+#   categories:              # per-category overrides
+#     medusa:
+#       checks: {spot: warn}
+
 database:
   path: mediadecay.db

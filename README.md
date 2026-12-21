@@ -230,6 +230,39 @@ Users' Plex tokens come from your Plex account automatically; tokens in the conf
 take precedence. See docs/audit-phase1.md, audit-phase2.md and audit-phase3.md for
 the details.
 
+## Intake
+
+MediaDecay can check a download as soon as it arrives, before Sonarr, Radarr or
+Medusa imports it. SABnzbd (post-processing script) and rqm (`run_script`) call
+
+```bash
+mediadecay-intake <release folder or file> --category sonarr|radarr|medusa [--dry-run]
+```
+
+(SABnzbd supplies the category itself.) The checks are the audit's, so a file is
+judged the same on arrival as later:
+
+- **Samples** inside the release are deleted. A video is a sample when it has "sample"
+  in its name or folder and is well under half the size of the main video, or when it
+  is under 10% of the main video's size and length and under five minutes. The only
+  video in a release is never a sample, and the runtime Sonarr, Radarr or Medusa
+  expects protects shows with short episodes.
+- **Rejects**: a file that doesn't open, has no video or no audio, is cut short or
+  damaged at the end, fails to decode at four points through the file, is far shorter
+  than the show's or movie's runtime, or a release holding executables, or archives
+  that never extracted.
+- **A rejected release is deleted.** Sonarr and Radarr are told the download failed, so
+  they blocklist that exact release and search again; Medusa's episode is set to
+  Wanted and searched. If the title can't be identified, the files are still deleted.
+  Only the sonarr, radarr and medusa categories are acted on; disc folders (BDMV,
+  VIDEO_TS) and other categories are left alone.
+- Each check is `reject`, `warn` or `off`, per category if you like (see Configuration).
+  The action log and the nightly email say what was done.
+
+In the library, the audit flags files that are just a sample (under 15% of the show's
+usual length) and replaces them: the file is deleted and the app searches again,
+without blocklisting the release, which was probably fine.
+
 ## Configuration
 
 Copy `config.yaml.example` to `config.yaml` and fill in your values.
@@ -329,6 +362,23 @@ notifications:
     webhook_url: ""
 ```
 
+### Intake
+
+```yaml
+intake:                  # all optional; the defaults are shown
+  enabled: true
+  samples: delete        # delete | warn | off
+  checks:                # reject | warn | off
+    readable: reject     # opens, with video and audio
+    duration: reject     # far shorter than the runtime Sonarr/Radarr/Medusa expects
+    tail: reject         # decodes at the end; video in the last 5%
+    spot: reject         # decodes at four points through the file
+    junk: reject         # executables; archives that did not extract
+  categories:            # per-category overrides
+    medusa:
+      checks: {spot: warn}
+```
+
 ### Maintenance
 
 ```yaml
@@ -364,9 +414,9 @@ database:
 
 ## Installation
 
-MediaDecay installs as a Python package providing two entry points,
-`mediadecay-web` (web UI + scheduler) and `mediadecay-maintenance` (CLI
-maintenance run). There are two supported install paths: a Gentoo ebuild
+MediaDecay installs as a Python package providing three entry points,
+`mediadecay-web` (web UI + scheduler), `mediadecay-maintenance` (CLI
+maintenance run) and `mediadecay-intake` (checks a new download). There are two supported install paths: a Gentoo ebuild
 (recommended on Gentoo) and a manual install anywhere else.
 
 > **Important — which user runs it:** MediaDecay deletes and moves your media
@@ -436,7 +486,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.10.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.11.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

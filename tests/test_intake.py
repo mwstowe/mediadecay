@@ -1,0 +1,223 @@
+"""Intake: checking a new download before Sonarr, Radarr or Medusa imports it."""
+import os
+
+import pytest
+
+from mediadecay import checks, intake
+
+
+def make(folder, files):
+    """Create files {relative path: size in bytes}."""
+    for rel, size in files.items():
+        path = os.path.join(folder, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.truncate(size)
+    return str(folder)
+
+
+@pytest.fixture
+def minutes(monkeypatch):
+    """Durations by file name, in minutes."""
+    table = {}
+    monkeypatch.setattr(checks, "duration_seconds",
+                        lambda path: table.get(os.path.basename(path), 24) * 60.0)
+    return table
+
+
+# --- samples ---
+
+def test_a_named_sample_next_to_the_episode(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {"Show.S01E01.mkv": 800_000, "Sample/show-sample.mkv": 20_000})
+    assert [os.path.basename(p) for p, _ in checks.find_samples(folder)] == ["show-sample.mkv"]
+
+
+def test_a_small_short_video_is_a_sample_without_the_word(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {"Show.S01E01.mkv": 800_000, "a1b2c3.mkv": 30_000})
+    minutes["a1b2c3.mkv"] = 1
+    assert [os.path.basename(p) for p, _ in checks.find_samples(folder)] == ["a1b2c3.mkv"]
+
+
+def test_the_only_video_is_never_a_sample(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {"The.Sample.Show.S01E01.mkv": 800_000})
+    assert checks.find_samples(folder) == []
+
+
+def test_episodes_of_a_season_pack_are_not_samples(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {f"Show.S01E0{i}.mkv": 700_000 + i * 1000 for i in range(1, 5)})
+    assert checks.find_samples(folder) == []
+
+
+def test_a_short_special_in_a_pack_is_not_a_sample(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {"Show.S01E01.mkv": 800_000, "Show.S00E01.OVA.mkv": 70_000})
+    minutes["Show.S00E01.OVA.mkv"] = 5  # a fifth of an episode: a special, not a sample
+    assert checks.find_samples(folder) == []
+
+
+def test_the_expected_runtime_protects_short_shows(tmp_path, minutes):
+    folder = make(tmp_path / "rel", {"Compilation.mkv": 800_000, "Short.S01E01.mkv": 20_000})
+    minutes["Compilation.mkv"], minutes["Short.S01E01.mkv"] = 90, 4.5
+    assert [os.path.basename(p) for p, _ in checks.find_samples(folder)] == ["Short.S01E01.mkv"]
+    assert checks.find_samples(folder, expected_seconds=4.5 * 60) == [], "the show's episodes are that short"
+
+
+def test_junk_and_archives_that_did_not_extract(tmp_path):
+    folder = make(tmp_path / "rel", {"watch.exe": 10, "movie.nfo": 5})
+    assert [w for _, w in checks.junk_files(folder)] == [".exe file"]
+    folder2 = make(tmp_path / "rel2", {"a.rar": 10, "a.r00": 10})
+    assert {w for _, w in checks.junk_files(folder2)} == {"archive that didn't extract"}
+    folder3 = make(tmp_path / "rel3", {"a.rar": 10, "movie.mkv": 10})
+    assert checks.junk_files(folder3) == []
+
+
+# --- the verdict ---
+
+@pytest.fixture
+def clean(monkeypatch, db):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: None)
+    monkeypatch.setattr(checks, "spot_problem", lambda *a, **k: None)
+    monkeypatch.setattr(checks, "find_samples", lambda folder, expected=None: [])
+
+
+def test_a_clean_release_passes(tmp_path, minutes, clean):
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000})
+    result = intake.run_intake(folder, "sonarr", dry_run=True)
+    assert not result.rejected and result.checked == 1
+
+
+@pytest.mark.parametrize("broken,kind", [
+    ("can't be read (Invalid data)", "readable"), ("cut short or damaged near the end", "tail")])
+def test_an_unreadable_or_cut_file_rejects_the_release(tmp_path, minutes, clean, monkeypatch, broken, kind):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: broken)
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000})
+    result = intake.check(folder, "sonarr")
+    assert result.rejected and result.findings[0].kind == kind
+
+
+def test_a_far_too_short_file_rejects_against_the_expected_runtime(tmp_path, minutes, clean):
+    folder = make(tmp_path / "a" / "b" / "Movie.2020", {"Movie.2020.mkv": 1000})
+    minutes["Movie.2020.mkv"] = 12
+    title = intake.Title("radarr", "5", "Movie", runtime_seconds=110 * 60)
+    result = intake.check(folder, "radarr", title)
+    assert result.rejected and result.findings[0].kind == "duration"
+    assert result.findings[0].detail.startswith("a sample: only 12.0 min")
+
+
+def test_a_season_zero_special_is_not_judged_by_length(tmp_path, minutes, clean):
+    folder = make(tmp_path / "a" / "b" / "Show.S00E01", {"Show.S00E01.mkv": 1000})
+    minutes["Show.S00E01.mkv"] = 3
+    title = intake.Title("sonarr", "1", "Show", [9], season=0, runtime_seconds=24 * 60)
+    assert not intake.check(folder, "sonarr", title).rejected
+
+
+def test_the_spot_check_can_be_a_warning(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "spot_problem", lambda *a, **k: "damaged near 35%")
+    cfg = {"intake": {"categories": {"medusa": {"checks": {"spot": "warn"}}}}}
+    from mediadecay import config
+    config.get_config().update(cfg)
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000})
+    assert intake.check(folder, "sonarr").rejected
+    medusa = intake.check(folder, "medusa")
+    assert not medusa.rejected and medusa.findings[0].level == "warn"
+
+
+def test_a_disc_folder_is_left_alone(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    folder = make(tmp_path / "a" / "b" / "Disc", {"BDMV/STREAM/00001.m2ts": 1000})
+    result = intake.check(folder, "radarr")
+    assert not result.rejected and result.actions == ["a disc folder: left alone"]
+
+
+# --- acting on it ---
+
+def test_a_rejected_release_is_deleted_and_the_app_told(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no audio stream")
+    calls = []
+
+    def call(app, method, path, **kw):
+        calls.append((app, method, path, kw.get("params")))
+        if path == "queue" and method == "get":
+            return {"records": [{"id": 77, "title": "Show.S01E01.1080p-GRP",
+                                 "outputPath": "/downloads/Show.S01E01.1080p-GRP"}]}
+    from mediadecay.clients import arr
+    monkeypatch.setattr(arr, "_call", call)
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01.1080p-GRP", {"x.mkv": 1000, "x.nfo": 5})
+    title = intake.Title("sonarr", "1", "Show", [10], 1, 24 * 60)
+    monkeypatch.setattr(intake, "identify", lambda name, category: title)
+
+    result = intake.run_intake(folder, "sonarr")
+
+    assert result.rejected and os.path.isdir(folder) and os.listdir(folder) == []
+    assert ("sonarr", "delete", "queue/77",
+            {"removeFromClient": "false", "blocklist": "true", "skipRedownload": "false"}) in calls
+    assert any("blocklisted" in a for a in result.actions)
+
+
+def test_medusa_gets_the_episode_set_to_wanted(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    from mediadecay.clients import medusa
+    seen = []
+    monkeypatch.setattr(medusa, "set_episode_status", lambda slug, s, e, st: seen.append((slug, s, e, st)))
+    monkeypatch.setattr(medusa, "backlog_search", lambda slug, eps: seen.append(("search", slug, eps)))
+    monkeypatch.setattr(intake, "identify", lambda n, c: intake.Title("medusa", "tvdb1", "Show", ["s02e03"], 2))
+    folder = make(tmp_path / "a" / "b" / "Show.S02E03", {"x.mkv": 1000})
+
+    intake.run_intake(folder, "medusa")
+
+    assert seen == [("tvdb1", 2, 3, "wanted"), ("search", "tvdb1", ["s02e03"])]
+
+
+def test_samples_are_deleted_and_the_episode_kept(tmp_path, minutes, clean, monkeypatch):
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000, "Sample/s.mkv": 10})
+    sample = os.path.join(folder, "Sample", "s.mkv")
+    monkeypatch.setattr(checks, "find_samples", lambda f, e=None: [(sample, "named sample")])
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+
+    result = intake.run_intake(folder, "sonarr")
+
+    assert not result.rejected and not os.path.exists(sample)
+    assert os.path.exists(os.path.join(folder, "Show.S01E01.mkv"))
+
+
+def test_a_dry_run_changes_nothing(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"x.mkv": 1000})
+    result = intake.run_intake(folder, "sonarr", dry_run=True)
+    assert result.rejected and os.path.exists(os.path.join(folder, "x.mkv"))
+
+
+def test_a_category_folder_or_other_category_is_never_deleted(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    root = make(tmp_path / "scratch" / "sonarr", {"Show/x.mkv": 1000})
+    assert intake.run_intake(root, "sonarr").rejected
+    assert os.path.exists(os.path.join(root, "Show", "x.mkv")), "a category root is protected"
+    books = make(tmp_path / "a" / "b" / "Book", {"x.mkv": 1000})
+    assert intake.run_intake(books, "books").rejected
+    assert os.path.exists(os.path.join(books, "x.mkv")), "only video categories are acted on"
+
+
+def test_a_single_file_is_judged_and_deleted(tmp_path, minutes, clean, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no audio stream")
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    folder = make(tmp_path / "a" / "b", {"[Grp] Show - 01 [720p].mkv": 1000})
+    path = os.path.join(folder, "[Grp] Show - 01 [720p].mkv")
+    assert intake.run_intake(path, "medusa").rejected and not os.path.exists(path)
+
+
+def test_settings_merge_defaults_and_category_overrides(db):
+    from mediadecay import config
+    config.get_config()["intake"] = {"samples": "warn", "checks": {"spot": "warn"},
+                                     "categories": {"radarr": {"checks": {"junk": "off"}}}}
+    plain = intake.settings("sonarr")
+    assert plain["samples"] == "warn" and plain["checks"]["spot"] == "warn"
+    assert plain["checks"]["junk"] == "reject" and intake.settings("radarr")["checks"]["junk"] == "off"
+    config.get_config()["intake"] = {"checks": {"spot": "bogus"}}
+    assert intake.settings()["checks"]["spot"] == "reject", "an unknown level falls back"
+
+
+def test_category_names():
+    assert intake.category_of("tv-sonarr") == "sonarr"
+    assert intake.category_of("Radarr") == "radarr"
+    assert intake.category_of("books") == "books" and intake.category_of("") is None

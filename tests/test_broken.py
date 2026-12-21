@@ -49,7 +49,13 @@ def test_missing_streams(probe, streams, reason):
 def test_far_too_short(probe):
     probe.probe = ok(seconds=30)  # The Ancient Magus' Bride S01E11
     assert audit.broken_reason("/x.mkv", typical_ms=24 * 60000, season=1) == \
-        "only 0.5 min, the show's episodes are 24"
+        "a sample: only 0.5 min, the show's episodes are 24"
+
+
+def test_cut_short_is_not_a_sample(probe):
+    probe.probe = ok(seconds=7 * 60)
+    assert audit.broken_reason("/x.mkv", typical_ms=24 * 60000, season=1) == \
+        "only 7.0 min, the show's episodes are 24"
 
 
 @pytest.mark.parametrize("season,typical", [(0, 25), (1, 5)], ids=["special", "short show"])

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediadecay"
-version = "1.10.1"
+version = "1.11.0"
 description = "Media lifecycle management with rule engine, daily maintenance, and web UI"
 readme = "README.md"
 license = "MIT"
@@ -31,6 +31,7 @@ dev = [
 [project.scripts]
 mediadecay-web = "mediadecay.web.app:main"
 mediadecay-maintenance = "mediadecay.maintenance:main"
+mediadecay-intake = "mediadecay.intake:main"
 
 # Explicit package discovery: only ship the application package, never the
 # top-level tests/ or packaging/ directories. Without this, setuptools'

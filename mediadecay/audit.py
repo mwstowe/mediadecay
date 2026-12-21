@@ -20,6 +20,8 @@ from plexapi.exceptions import NotFound
 from sqlalchemy import select
 
 from mediadecay import ocr, progress, speech, tagging
+# The file checks are shared with the intake of new downloads (checks.py).
+from mediadecay.checks import BROKEN_MIN_TYPICAL, BROKEN_SHORT, _DAMAGED, broken_reason  # noqa: F401
 from mediadecay.clients import plex
 from mediadecay.languages import LANGUAGES, ORIGINAL, iso639_1, norm_lang, original_matches
 from mediadecay.original_language import OriginalLanguages
@@ -40,10 +42,6 @@ BURNED_FIXES = ("ignore", "list", "auto")
 BURNED_BLOCKS = ("never", "per_title")
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken")
-# Broken files (phase 3): shorter than this share of the show's typical episode,
-# when that typical length is at least BROKEN_MIN_TYPICAL minutes (not season 0).
-BROKEN_SHORT = 0.5
-BROKEN_MIN_TYPICAL = 10
 MAX_AUDIO_CHOICES = 3
 MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
@@ -827,70 +825,6 @@ class _WithDetected:
 def _audio_key(stream) -> str:
     index = getattr(stream, "index", None)
     return str(index if index is not None else f"id{stream.id}")
-
-
-# What ffmpeg/ffprobe say about a file that really is cut short or damaged. Not the
-# decoder chatter after a seek into the middle of a stream ("mmco: unref short
-# failure", "number of reference frames exceeds max (probably corrupt input)",
-# "co located POCs unavailable"): healthy files print that, and rc stays 0.
-_DAMAGED = re.compile(r"ended prematurely|truncat|moov atom not found|invalid data found when "
-                      r"processing input|ebml header|end of file|error while decoding mb|"
-                      r"concealing \d+ ", re.I)
-
-
-def broken_reason(path, duration_ms=None, typical_ms=None, season=None) -> str | None:
-    """Why a file is broken, or None when it reads fine (audit phase 3).
-
-    Unreadable, no audio or no video stream, decoding fails near the end, or far
-    shorter than its show's typical episode (outside season 0). A file that doesn't
-    exist is not called broken (a missing mount would make every file look broken)."""
-    if not path or not os.path.exists(path):
-        return None
-    try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                            "format=duration:stream=codec_type", "-of", "json", path],
-                           capture_output=True, text=True, timeout=120, check=False)
-    except (OSError, subprocess.SubprocessError) as e:
-        log.info(f"Audit: could not check {path}: {e}")
-        return None
-    try:
-        info = json.loads(r.stdout or "{}")
-    except ValueError:
-        info = {}
-    streams = {s.get("codec_type") for s in info.get("streams", [])}
-    if r.returncode != 0 or not streams:
-        last = (r.stderr or "").strip().splitlines()[-1:] or ["no streams"]
-        return f"can't be read ({last[0].split(': ')[-1][:80]})"
-    if "video" not in streams:
-        return "no video stream"
-    if "audio" not in streams:
-        return "no audio stream"
-    try:
-        seconds = float((info.get("format") or {}).get("duration") or 0) or (duration_ms or 0) / 1000
-    except ValueError:
-        seconds = (duration_ms or 0) / 1000
-    if (typical_ms and season not in (0, None) and typical_ms >= BROKEN_MIN_TYPICAL * 60000
-            and seconds * 1000 < BROKEN_SHORT * typical_ms):
-        return f"only {seconds / 60:.1f} min, the show's episodes are {typical_ms / 60000:.0f}"
-    if seconds > 20:
-        start = f"{seconds * 0.95:.1f}"
-        try:
-            near_end = subprocess.run(
-                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{start}%+3",
-                 "-show_entries", "packet=pts_time", "-of", "csv=p=0", path],
-                capture_output=True, text=True, timeout=120, check=False)
-            if near_end.returncode != 0 or _DAMAGED.search(near_end.stderr or ""):
-                return "cut short or damaged near the end"
-            if not near_end.stdout.split():
-                return "no video in the last 5% (the file ends early)"
-            d = subprocess.run(["ffmpeg", "-v", "error", "-ss", start, "-i", path,
-                                "-t", "2", "-map", "0:v:0", "-f", "null", "-"],
-                               capture_output=True, text=True, timeout=120, check=False)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if d.returncode != 0 or _DAMAGED.search(d.stderr or ""):
-            return "cut short or damaged near the end"
-    return None
 
 
 def _integrity(video, part, row, typical_ms):
