@@ -23,7 +23,7 @@ def cfg(db, tmp_path):
 
 def make(path, audio="aac", title=None, container=None, channels=2):
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x120:rate=10",
-           "-f", "lavfi", "-i", f"sine=duration=4:sample_rate=48000", "-ac", str(channels),
+           "-f", "lavfi", "-i", "sine=duration=4:sample_rate=48000", "-ac", str(channels),
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", audio]
     if title:
         cmd += ["-metadata", f"title={title}", "-metadata", f"comment={title}"]
