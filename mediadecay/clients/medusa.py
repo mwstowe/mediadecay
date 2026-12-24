@@ -258,6 +258,21 @@ def set_episode_status(show_slug: str, season: int, episode: int, status: str):
                            f"s{season:02d}e{episode:02d}: {r.text[:200]}")
 
 
+def post_process(proc_dir: str, resource: str, failed: bool = False):
+    """Ask Medusa to import one download now (its v2 post-processing, one resource), or,
+    with `failed`, to handle it as a failed download: Medusa records the release as
+    failed, so it isn't fetched again, and searches for its episodes again.
+
+    Failed handling is only safe with Medusa's failed search fixed (stowe-verlay
+    www-apps/medusa 1.0.29-r10, patch 0012): before, it snatched episodes nobody wanted."""
+    url, headers, verify = _base()
+    r = requests.post(f"{url}/api/v2/postprocess", headers=headers, verify=verify,
+                      json={"proc_dir": proc_dir, "resource": resource, "failed": bool(failed),
+                            "proc_type": "manual"},
+                      timeout=DEFAULT_TIMEOUT)
+    _ok(r)
+
+
 def backlog_search(show_slug: str, episode_slugs: list[str]):
     """Search for these episodes the way Medusa's backlog does.
 

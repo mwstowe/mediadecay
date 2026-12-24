@@ -30,8 +30,13 @@ log = logging.getLogger(__name__)
 # Levels per check: reject the release, only report, or skip the check.
 LEVELS = ("reject", "warn", "off")
 SAMPLE_ACTIONS = ("delete", "warn", "off")
+# How a broken or failed Medusa download is reported: "wanted" (set the episode to
+# Wanted and search, the default) or "medusa" (Medusa's own failed-download handling,
+# which also records the release as failed; needs Medusa's failed search fixed).
+MEDUSA_FAILED = ("wanted", "medusa")
 DEFAULTS = {
     "enabled": True,
+    "medusa_failed": "wanted",
     "samples": "delete",
     "checks": {"readable": "reject", "duration": "reject", "tail": "reject",
                "spot": "reject", "junk": "reject"},
@@ -101,6 +106,8 @@ def settings(category=None) -> dict:
             merged["checks"][name] = DEFAULTS["checks"].get(name, "warn")
     if merged["samples"] not in SAMPLE_ACTIONS:
         merged["samples"] = DEFAULTS["samples"]
+    if merged.get("medusa_failed") not in MEDUSA_FAILED:
+        merged["medusa_failed"] = DEFAULTS["medusa_failed"]
     return merged
 
 
@@ -267,8 +274,31 @@ def _tell_arr(title: Title, name: str) -> str:
     return f"{app.title()} has no record of this download; nothing to blocklist"
 
 
-def _tell_medusa(title: Title) -> str:
+def _resource(path) -> tuple[str, str]:
+    """(proc_dir, resource) for Medusa's post-processing: a release folder and its name,
+    or a single file's folder and the file's name."""
+    path = path.rstrip("/")
+    if os.path.isdir(path):
+        return path, os.path.basename(path)
+    return os.path.dirname(path), os.path.basename(path)
+
+
+def _tell_medusa_failed(path) -> str:
     from mediadecay.clients import medusa
+    proc_dir, resource = _resource(path)
+    medusa.post_process(proc_dir, resource, failed=True)
+    return "told Medusa the download failed (release recorded as failed, its episodes searched again)"
+
+
+def _tell_medusa(title: Title, path=None) -> str:
+    from mediadecay.clients import medusa
+    if path and settings("medusa")["medusa_failed"] == "medusa" and os.path.isdir(_resource(path)[0]):
+        try:
+            return _tell_medusa_failed(path)
+        except Exception as e:
+            log.warning(f"Intake: Medusa's failed handling for {path}: {e}; setting Wanted instead")
+    if title is None:
+        return "the title is unknown, so Medusa was not told"
     for slug in title.episodes:
         m = re.fullmatch(r"s(\d+)e(\d+)", slug or "")
         if m:
@@ -306,8 +336,8 @@ def apply(result: Result, dry_run=False) -> Result:
         try:
             if t and t.app in ("sonarr", "radarr"):
                 result.actions.append(_tell_arr(t, name))
-            elif t and t.app == "medusa":
-                result.actions.append(_tell_medusa(t))
+            elif result.category == "medusa" and (t or settings("medusa")["medusa_failed"] == "medusa"):
+                result.actions.append(_tell_medusa(t, result.path))
             else:
                 result.actions.append("the title is unknown, so no app was told")
         except Exception as e:
@@ -362,8 +392,53 @@ def _extract_discs(result: Result, path, category, title, dry_run, disc_title=No
                 result.actions.append(f"{name}: extracted, but could not hold the disc image: {e}")
 
 
-def run_intake(path, category=None, dry_run=False, disc_title=None) -> Result:
-    """Check a download and act on it; the result says what was found and done."""
+def import_now(path, category) -> str:
+    """Tell the app the download belongs to to import it now (the intake's --import, run
+    when the checks passed): Medusa's post-processing, Sonarr's DownloadedEpisodesScan or
+    Radarr's DownloadedMoviesScan, for this path only."""
+    if category == "medusa":
+        from mediadecay.clients import medusa
+        proc_dir, resource = _resource(path)
+        medusa.post_process(proc_dir, resource)
+        return "asked Medusa to import it"
+    if category in ("sonarr", "radarr"):
+        from mediadecay.clients import arr
+        name = "DownloadedEpisodesScan" if category == "sonarr" else "DownloadedMoviesScan"
+        arr._call(category, "post", "command", json={"name": name, "path": path})
+        return f"asked {category.title()} to import it"
+    return "not a video category, so no app was asked to import it"
+
+
+def failed_download(path, category, dry_run=False) -> Result:
+    """The downloader says the download failed (SABnzbd: incomplete, or it didn't unpack):
+    nothing is checked. Medusa is told (see medusa_failed); Sonarr and Radarr notice a
+    failed download in their download client themselves."""
+    result = Result(path=path, category=category, rejected=True)
+    result.findings.append(Finding(path, "download", "the downloader reports the download failed", "reject"))
+    if dry_run:
+        return result
+    try:
+        if category == "medusa":
+            title = None
+            try:
+                title = identify(os.path.basename(path.rstrip("/")), category)
+            except Exception as e:
+                log.info(f"Intake: could not identify {path}: {e}")
+            result.title = title
+            result.actions.append(_tell_medusa(title, path))
+        elif category in ("sonarr", "radarr"):
+            result.actions.append(f"{category.title()} handles failed downloads itself")
+        else:
+            result.actions.append("not a video category, so no app was told")
+    except Exception as e:
+        result.actions.append(f"could not tell the app: {e}")
+    _log(result)
+    return result
+
+
+def run_intake(path, category=None, dry_run=False, disc_title=None, import_after=False) -> Result:
+    """Check a download and act on it; the result says what was found and done.
+    `import_after`: when it passes, tell its app to import it now (import_now)."""
     cfg = settings(category)
     if not cfg["enabled"] or not os.path.exists(path):
         return Result(path=path, category=category)
@@ -390,6 +465,11 @@ def run_intake(path, category=None, dry_run=False, disc_title=None) -> Result:
             result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
     if not result.rejected:
         _extract_discs(result, path, category, title, dry_run, disc_title)
+    if import_after and not result.rejected and not dry_run and os.path.exists(path):
+        try:
+            result.actions.append(import_now(path, category))
+        except Exception as e:
+            result.actions.append(f"could not ask the app to import it: {e}")
     if not dry_run:
         _log(result)
     return result
@@ -454,6 +534,10 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="report only; change nothing")
     parser.add_argument("--disc-title", type=int, default=None,
                         help="extract this title of a disc image (a TV disc, or one that needs a choice)")
+    parser.add_argument("--import", dest="import_after", action="store_true",
+                        help="when the checks pass, tell its app (Medusa, Sonarr, Radarr) to import it now")
+    parser.add_argument("--failed", action="store_true",
+                        help="the download failed in the downloader (default: SABnzbd's SAB_PP_STATUS)")
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -462,11 +546,16 @@ def main(argv=None):
     from mediadecay.db import init_db
     init_db()
     category = category_of(args.category or os.environ.get("SAB_CAT"))
-    if not os.path.exists(args.path):
+    failed = args.failed or os.environ.get("SAB_PP_STATUS", "0").strip() not in ("", "0")
+    if not failed and not os.path.exists(args.path):
         print(f"{sys.argv[0]}: no such path: {args.path}", file=sys.stderr)
         return 2
     try:
-        result = run_intake(args.path, category, dry_run=args.dry_run, disc_title=args.disc_title)
+        if failed:
+            result = failed_download(args.path, category, dry_run=args.dry_run)
+        else:
+            result = run_intake(args.path, category, dry_run=args.dry_run, disc_title=args.disc_title,
+                                import_after=args.import_after)
     except Exception as e:
         print(f"Intake failed: {e}", file=sys.stderr)
         return 1

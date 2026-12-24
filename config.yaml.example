@@ -83,6 +83,7 @@ maintenance:
 # it and search again), "warn" (reported only) or "off".
 # intake:
 #   enabled: true
+#   medusa_failed: wanted    # wanted | medusa (Medusa's failed handling; needs medusa-1.0.29-r10)
 #   samples: delete          # delete | warn | off: sample videos inside a release
 #   checks:
 #     readable: reject       # opens, with video and audio

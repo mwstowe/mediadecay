@@ -245,11 +245,16 @@ MediaDecay can check a download as soon as it arrives, before Sonarr, Radarr or
 Medusa imports it. SABnzbd (post-processing script) and rqm (`run_script`) call
 
 ```bash
-mediadecay-intake <release folder or file> --category sonarr|radarr|medusa [--dry-run]
+mediadecay-intake <release folder or file> --category sonarr|radarr|medusa [--import] [--failed] [--dry-run]
 ```
 
-(SABnzbd supplies the category itself.) The checks are the audit's, so a file is
-judged the same on arrival as later:
+(SABnzbd supplies the category itself.) `--import` tells the app to import the
+download as soon as it passes (Medusa's post-processing for that folder, Sonarr's
+DownloadedEpisodesScan, Radarr's DownloadedMoviesScan), so no separate import script is
+needed. A download that failed in the downloader (`--failed`, or SABnzbd's
+`SAB_PP_STATUS` not 0: incomplete, or it didn't unpack) isn't checked: Medusa is told
+(below), and Sonarr and Radarr notice it in their download client themselves. The
+checks are the audit's, so a file is judged the same on arrival as later:
 
 - **Samples** inside the release are deleted. A video is a sample when it has "sample"
   in its name or folder and is well under half the size of the main video, or when it
@@ -261,8 +266,13 @@ judged the same on arrival as later:
   than the show's or movie's runtime, or a release holding executables, or archives
   that never extracted.
 - **A rejected release is deleted.** Sonarr and Radarr are told the download failed, so
-  they blocklist that exact release and search again; Medusa's episode is set to
-  Wanted and searched. If the title can't be identified, the files are still deleted.
+  they blocklist that exact release and search again. Medusa's episode is set to
+  Wanted and searched; with `intake.medusa_failed: medusa` Medusa's own failed-download
+  handling is used instead, which also records the release as failed so it isn't
+  fetched again. Use that only with Medusa's failed search fixed (stowe-verlay
+  `www-apps/medusa-1.0.29-r10`): unpatched, it snatches Ignored, Skipped and Archived
+  episodes, of the show and of others. If the title can't be identified, the files are
+  still deleted.
   Only the sonarr, radarr and medusa categories are acted on; disc folders (BDMV,
   VIDEO_TS) and other categories are left alone.
 - Each check is `reject`, `warn` or `off`, per category if you like (see Configuration).
@@ -409,6 +419,7 @@ notifications:
 ```yaml
 intake:                  # all optional; the defaults are shown
   enabled: true
+  medusa_failed: wanted  # wanted | medusa: how Medusa hears of a rejected or failed download
   samples: delete        # delete | warn | off
   checks:                # reject | warn | off
     readable: reject     # opens, with video and audio
@@ -542,7 +553,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.13.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.14.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

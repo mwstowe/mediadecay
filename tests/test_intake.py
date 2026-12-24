@@ -360,3 +360,100 @@ def test_a_dry_run_extracts_no_disc(tmp_path, minutes, clean, monkeypatch):
     result = intake.run_intake(folder, "radarr", dry_run=True)
     assert os.path.exists(os.path.join(folder, "Movie (2020) BR-DISK.iso"))
     assert any("dry_run=True" in a for a in result.actions)
+
+
+# --- importing, failed downloads, Medusa's failed handling ---
+
+@pytest.fixture
+def medusa_calls(monkeypatch):
+    from mediadecay.clients import medusa
+    seen = []
+    monkeypatch.setattr(medusa, "post_process", lambda d, r, failed=False: seen.append(("pp", d, r, failed)))
+    monkeypatch.setattr(medusa, "set_episode_status", lambda slug, s, e, st: seen.append((slug, s, e, st)))
+    monkeypatch.setattr(medusa, "backlog_search", lambda slug, eps: seen.append(("search", slug, eps)))
+    return seen
+
+
+def _medusa_failed_setting(monkeypatch, value):
+    real = intake.settings
+    monkeypatch.setattr(intake, "settings", lambda category=None: {**real(category), "medusa_failed": value})
+
+
+def test_a_passing_medusa_download_is_imported_when_asked(tmp_path, minutes, clean, medusa_calls, monkeypatch):
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    from types import SimpleNamespace
+    monkeypatch.setattr(intake.fixes, "tidy", lambda v, **k: SimpleNamespace(actions=[], blocked=[]))
+    folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000})
+
+    intake.run_intake(folder, "medusa")
+    assert medusa_calls == [], "no import unless asked"
+    result = intake.run_intake(folder, "medusa", import_after=True)
+
+    assert ("pp", folder, "Show.S01E01", False) in medusa_calls
+    assert "asked Medusa to import it" in result.actions
+
+
+def test_a_rejected_medusa_download_is_never_imported(tmp_path, minutes, clean, medusa_calls, monkeypatch):
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    monkeypatch.setattr(intake, "identify", lambda n, c: intake.Title("medusa", "tvdb1", "Show", ["s02e03"], 2))
+    folder = make(tmp_path / "a" / "b" / "Show.S02E03", {"x.mkv": 1000})
+
+    intake.run_intake(folder, "medusa", import_after=True)
+
+    assert not any(c[0] == "pp" and c[3] is False for c in medusa_calls)
+    assert medusa_calls == [("tvdb1", 2, 3, "wanted"), ("search", "tvdb1", ["s02e03"])], \
+        "the default: Wanted and a backlog search"
+
+
+def test_medusa_failed_handling_when_configured(tmp_path, minutes, clean, medusa_calls, monkeypatch):
+    _medusa_failed_setting(monkeypatch, "medusa")
+    monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no video stream")
+    monkeypatch.setattr(intake, "identify", lambda n, c: intake.Title("medusa", "tvdb1", "Show", ["s02e03"], 2))
+    folder = make(tmp_path / "a" / "b" / "Show.S02E03", {"x.mkv": 1000})
+
+    result = intake.run_intake(folder, "medusa")
+
+    assert medusa_calls == [("pp", folder, "Show.S02E03", True)], "Medusa records the release as failed"
+    assert any("failed" in a for a in result.actions)
+
+
+def test_a_download_that_failed_in_the_downloader(tmp_path, db, medusa_calls, monkeypatch):
+    monkeypatch.setattr(intake, "identify", lambda n, c: intake.Title("medusa", "tvdb1", "Show", ["s01e02"], 1))
+    folder = make(tmp_path / "a" / "b" / "Show.S01E02", {"x.mkv.part": 10})
+
+    result = intake.failed_download(folder, "medusa")
+    assert result.rejected and ("tvdb1", 1, 2, "wanted") in medusa_calls
+    assert os.path.exists(os.path.join(folder, "x.mkv.part")), "nothing deleted: the downloader owns it"
+
+    _medusa_failed_setting(monkeypatch, "medusa")
+    medusa_calls.clear()
+    intake.failed_download(folder, "medusa")
+    assert medusa_calls == [("pp", folder, "Show.S01E02", True)]
+    medusa_calls.clear()
+    intake.failed_download(str(tmp_path / "nowhere" / "Gone.S01E02"), "medusa")
+    assert medusa_calls == [("tvdb1", 1, 2, "wanted"), ("search", "tvdb1", ["s01e02"])], \
+        "no folder for Medusa to look at: Wanted and a search instead"
+    assert "Sonarr handles failed downloads itself" in intake.failed_download(folder, "sonarr").actions
+
+
+def test_sab_failure_status_skips_the_checks(tmp_path, db, monkeypatch):
+    folder = make(tmp_path / "a" / "b" / "Show.S01E02", {"x.mkv": 10})
+    seen = []
+    monkeypatch.setattr(intake, "failed_download", lambda p, c, dry_run=False: seen.append((p, c)) or intake.Result(p, c))
+    monkeypatch.setattr(intake, "run_intake", lambda *a, **k: pytest.fail("checked a failed download"))
+    monkeypatch.setattr(intake, "_drop_privileges", lambda path=None: None)
+    monkeypatch.setattr(intake._config, "load_config", lambda path=None: None)
+    monkeypatch.setenv("SAB_PP_STATUS", "2")
+
+    assert intake.main([folder, "--category", "medusa"]) == 0
+    assert seen == [(folder, "medusa")]
+
+
+def test_import_now_for_sonarr_and_radarr(monkeypatch):
+    from mediadecay.clients import arr
+    calls = []
+    monkeypatch.setattr(arr, "_call", lambda app, m, path, **kw: calls.append((app, m, path, kw.get("json"))))
+    intake.import_now("/scratch/sonarr/Show.S01E01", "sonarr")
+    intake.import_now("/scratch/radarr/Film.2020", "radarr")
+    assert calls == [("sonarr", "post", "command", {"name": "DownloadedEpisodesScan", "path": "/scratch/sonarr/Show.S01E01"}),
+                     ("radarr", "post", "command", {"name": "DownloadedMoviesScan", "path": "/scratch/radarr/Film.2020"})]
