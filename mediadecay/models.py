@@ -232,6 +232,23 @@ class AuditFile(Base):
     release_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # as the app recorded
 
 
+class ImportLeftover(Base):
+    """An item an app left in its import folder (leftovers.py), as last judged."""
+    __tablename__ = "import_leftovers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    app: Mapped[str] = mapped_column(String)          # sonarr / radarr / medusa
+    path: Mapped[str] = mapped_column(String, unique=True)
+    kind: Mapped[str] = mapped_column(String)         # import / have / unwanted / unknown
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    target: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: what an import needs
+    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)       # imports asked for
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class AuditIgnore(Base):
     """Findings ignored for one exact file (ignores.py): the file's size and audit rule
     when they were ignored, so a replacement or a changed rule ends the ignore."""

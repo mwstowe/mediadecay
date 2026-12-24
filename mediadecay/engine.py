@@ -255,6 +255,7 @@ class MaintenanceResult:
     incomplete_moves: list = field(default_factory=list)
     audit: object = None  # audit.AuditReport, when the audit ran
     release_fixes: dict = None  # releases.run_fixes counts by state
+    leftovers: dict = None  # leftovers.run report
 
 
 def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
@@ -290,7 +291,7 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
     """
     from mediadecay import progress
     result = MaintenanceResult()
-    total = 11 if audit else 9
+    total = 12 if audit else 9
 
     progress.step(f"1/{total} checking incomplete moves")
     # 1. Incomplete moves from a previous crash — surface before new work.
@@ -365,6 +366,14 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
                 result.release_fixes = run_fixes()
             except Exception as e:
                 log.error(f"Release fixes failed: {e}")
+
+        progress.step(f"12/{total} import leftovers")
+        # 12. What Sonarr, Radarr and Medusa left in their import folders (leftovers.py).
+        from mediadecay import leftovers
+        try:
+            result.leftovers = leftovers.run(dry_run=dry_run)
+        except Exception as e:
+            log.error(f"Import leftovers failed: {e}")
 
     return result
 

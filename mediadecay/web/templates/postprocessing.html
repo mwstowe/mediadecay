@@ -67,8 +67,57 @@ in the library. These are the defaults: <code>mediadecay-intake</code> can overr
   <p><label>Staging folder (where a disc's MKV is made)<br>
     <input type="text" name="staging_dir" value="{{ values.staging_dir or '' }}" style="width:30rem;" placeholder="staging, next to the database"></label></p>
 
+  <h3>Import leftovers</h3>
+  <p style="color:#aaa;font-size:0.9rem;">What Sonarr, Radarr and Medusa leave in their import folders (a name they can't
+  read, not an upgrade, an episode nobody wants) is checked each night with what the app knows. A name the app can't read
+  is matched against its grab history. Items moved away go to the holding folder. Nothing is touched while the app has
+  the item in its queue, or when the app can't be reached.</p>
+  {% for a in ["sonarr", "radarr", "medusa"] %}
+  <p><label>{{ a | capitalize }} import folder<br>
+    <input type="text" name="import_dir_{{ a }}" value="{{ values.import_dirs[a] or '' }}" style="width:30rem;" placeholder="not checked"></label></p>
+  {% endfor %}
+  <p><label>Hours an item must sit untouched first<br>
+    <input type="number" name="leftover_hours" min="1" max="720" value="{{ values.leftovers.age_hours if values.leftovers.age_hours is not none else '' }}" style="width:6rem;"></label></p>
+  {% for kind, label in [("import", "The app would take it, or the episode is waiting for it: import it"),
+                          ("have", "The library already has it: move it to the holding folder"),
+                          ("unwanted", "Not wanted (unmonitored, Ignored, Skipped, Archived): move it to the holding folder")] %}
+  <p><label>{{ label }}<br>
+    <select name="leftover_{{ kind }}">
+      <option value="auto" {% if values.leftovers[kind] == "auto" %}selected{% endif %}>automatically</option>
+      <option value="list" {% if values.leftovers[kind] != "auto" %}selected{% endif %}>list it for me</option>
+    </select></label></p>
+  {% endfor %}
+
   <button type="submit" class="btn btn-primary">Save</button>
 </form>
+
+<h2 id="leftovers" style="margin-top:2rem;">Import leftovers</h2>
+<form method="post" action="{{ url_for('leftovers_check') }}" style="margin-bottom:0.8rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn btn-accent" onclick="return confirm('Check the import folders now? What is set to automatic above is done.')">Check now</button>
+</form>
+{% if leftovers %}
+<table>
+  <tr><th>App</th><th>Item</th><th>What it is</th><th>Why</th><th>Size</th><th></th></tr>
+  {% for l in leftovers %}
+  <tr>
+    <td>{{ l.app }}</td>
+    <td style="font-size:0.85rem;">{{ l.path.rsplit('/', 1)[-1] }}</td>
+    <td>{{ {"import": "to import", "have": "already have it", "unwanted": "not wanted", "unknown": "not sure"}.get(l.kind, l.kind) }}{% if l.title %}<br><small style="color:#aaa;">{{ l.title }}</small>{% endif %}</td>
+    <td style="font-size:0.85rem;color:#aaa;">{{ l.detail or "" }}</td>
+    <td style="font-size:0.85rem;">{{ l.size | humansize if l.size else "" }}</td>
+    <td style="white-space:nowrap;">
+      <form method="post" action="{{ url_for('leftover_act', leftover_id=l.id) }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if l.kind == "import" %}<button class="btn btn-sm btn-accent" name="action" value="import">Import</button>{% endif %}
+        <button class="btn btn-sm" name="action" value="hold" onclick="return confirm('Move this to the holding folder?')">Hold</button>
+      </form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing listed. Items appear here after a check.</p>
+{% endif %}
 
 {% if categories %}
 <p style="color:#aaa;font-size:0.85rem;max-width:52rem;margin-top:1.5rem;">The config file also has settings for

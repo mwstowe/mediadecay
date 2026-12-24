@@ -1,0 +1,215 @@
+"""Import leftovers: judging what an app left in its import folder, and acting on it.
+The cases are the ones found in zou's folders on 2026-12-24."""
+import json
+import os
+import time
+
+import pytest
+
+from mediadecay import config as config_mod
+from mediadecay import leftovers
+
+
+def _old(path, hours=7):
+    t = time.time() - hours * 3600
+    for root, dirs, files in os.walk(path) if os.path.isdir(path) else [(None, [], [])]:
+        for f in files:
+            os.utime(os.path.join(root, f), (t, t))
+    os.utime(path, (t, t))
+
+
+def _file(path, size=1000):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(b"x" * size)
+    return path
+
+
+# --- names ---
+
+def test_names_match_by_release_or_by_crc_and_group():
+    assert leftovers._same("Attack.on.Titan.S03E18.720p-ViSTA.mkv", "Attack on Titan S03E18 720p-ViSTA")
+    assert leftovers._same("[Erai-raws] jukishi - 25 [1080p CR WEB-DL AVC AAC][MultiSub][17723F3B].mkv",
+                           "[Erai-raws] Tsuihou sareta Tensei Juukishi wa Game Chishiki de Musou suru - 25 "
+                           "[1080p CR WEB-DL AVC AAC][MultiSub][17723F3B]")
+    assert not leftovers._same("[Erai-raws] x - 25 [17723F3B].mkv", "[SubsPlease] y - 25 [17723F3B]"), \
+        "a CRC alone isn't enough"
+
+
+def test_only_items_untouched_for_the_age_are_taken(tmp_path):
+    old = _file(str(tmp_path / "Old.S01E01" / "a.mkv"))
+    _old(os.path.dirname(old))
+    _file(str(tmp_path / "New.S01E02" / "b.mkv"))
+    assert leftovers.items(str(tmp_path), 6) == [os.path.dirname(old)]
+
+
+# --- Sonarr ---
+
+class FakeArr:
+    def __init__(self, previews=(), grabs=(), episodes=None, queue=()):
+        self.previews, self.grabs, self.episodes, self.queue = list(previews), list(grabs), episodes or {}, list(queue)
+        self.commands = []
+
+    def __call__(self, app, method, path, **kw):
+        if path == "queue":
+            return {"records": self.queue}
+        if path == "manualimport":
+            return self.previews
+        if path == "history":
+            return {"records": self.grabs}
+        if path.startswith("episode/"):
+            return self.episodes[int(path.split("/")[1])]
+        if path == "command":
+            self.commands.append(kw.get("json"))
+            return {}
+        raise AssertionError(path)
+
+
+@pytest.fixture
+def arr_fake(monkeypatch):
+    from mediadecay.clients import arr
+
+    def install(fake):
+        monkeypatch.setattr(arr, "_call", fake)
+        return fake
+    return install
+
+
+def test_an_unknown_name_known_from_the_grab_history_and_already_in_the_library(tmp_path, arr_fake):
+    f = _file(str(tmp_path / "[Erai-raws] jukishi - 25 [1080p CR WEB-DL AVC AAC][MultiSub][17723F3B].mkv"))
+    _old(f)
+    arr_fake(FakeArr(
+        previews=[{"path": f, "rejections": [{"reason": "Unknown Series"}]}],
+        grabs=[{"sourceTitle": "[Erai-raws] Tsuihou sareta Tensei Juukishi wa Game Chishiki de Musou suru - 25 "
+                               "[1080p CR WEB-DL AVC AAC][MultiSub][17723F3B]", "seriesId": 117, "episodeId": 31718}],
+        episodes={31718: {"seasonNumber": 1, "episodeNumber": 25, "hasFile": True, "monitored": True,
+                          "series": {"title": "The Exiled Heavy Knight"}}}))
+
+    [lo] = leftovers.scan_arr("sonarr", str(tmp_path), 6)
+
+    assert lo.kind == "have" and "grabbed" in lo.detail and lo.title == "The Exiled Heavy Knight S01E25"
+
+
+def test_an_unknown_name_for_a_wanted_episode_is_imported_with_explicit_ids(tmp_path, arr_fake):
+    f = _file(str(tmp_path / "[Erai-raws] jukishi - 26 [17723F3C].mkv"))
+    _old(f)
+    fake = arr_fake(FakeArr(
+        previews=[{"path": f, "rejections": [{"reason": "Unknown Series"}], "quality": {"q": 1}}],
+        grabs=[{"sourceTitle": "[Erai-raws] Tsuihou sareta Tensei Juukishi - 26 [17723F3C]",
+                "seriesId": 117, "episodeId": 31719}],
+        episodes={31719: {"seasonNumber": 1, "episodeNumber": 26, "hasFile": False, "monitored": True}}))
+
+    [lo] = leftovers.scan_arr("sonarr", str(tmp_path), 6)
+    assert lo.kind == "import"
+    leftovers.act(lo)
+
+    assert fake.commands == [{"name": "ManualImport", "importMode": "move", "files": [
+        {"path": f, "seriesId": 117, "episodeIds": [31719], "quality": {"q": 1}, "languages": [],
+         "releaseGroup": None}]}]
+
+
+def test_unmonitored_and_unidentified(tmp_path, arr_fake):
+    a = _file(str(tmp_path / "Show.S01E01.mkv"))
+    b = _file(str(tmp_path / "mystery.mkv"))
+    _old(a), _old(b)
+    arr_fake(FakeArr(
+        previews=[{"path": a, "series": {"id": 5, "title": "Show"}, "episodes": [{"id": 50}],
+                   "rejections": [{"reason": "Episode is not monitored"}]},
+                  {"path": b, "rejections": [{"reason": "Unknown Series"}]}],
+        episodes={50: {"seasonNumber": 1, "episodeNumber": 1, "hasFile": False, "monitored": False}}))
+
+    kinds = {os.path.basename(lo.path): lo.kind for lo in leftovers.scan_arr("sonarr", str(tmp_path), 6)}
+
+    assert kinds == {"Show.S01E01.mkv": "unwanted", "mystery.mkv": "unknown"}
+
+
+def test_an_item_in_the_queue_is_left_alone(tmp_path, arr_fake):
+    f = _file(str(tmp_path / "Show.S01E01.mkv"))
+    _old(f)
+    arr_fake(FakeArr(previews=[{"path": f}], queue=[{"title": "Show.S01E01", "outputPath": f}]))
+    assert leftovers.scan_arr("sonarr", str(tmp_path), 6) == []
+
+
+# --- Medusa ---
+
+def _medusa(monkeypatch, episodes, snatches):
+    from mediadecay.clients import medusa
+    monkeypatch.setattr(medusa, "get_all_shows", lambda: [{"title": "Attack on Titan", "id": {"slug": "tvdb267440"}},
+                                                         {"title": "Tokyo Revengers", "id": {"slug": "tvdb393478"}}])
+    monkeypatch.setattr(medusa, "get_episodes", lambda slug: episodes.get(slug, []))
+    monkeypatch.setattr(leftovers, "_medusa_snatches", lambda: snatches)
+
+
+def test_medusa_cases(tmp_path, monkeypatch):
+    same = _file(str(tmp_path / "Attack.on.Titan.Season.3.S03E18.Midnight.Sun.720p.AMZN.WEB-DL.DDP2.0.H.264-ViSTA"
+                     / "Attack.on.Titan.Season.3.S03E18.Midnight.Sun.720p.AMZN.WEB-DL.DDP2.0.H.264-ViSTA.mkv"), 500)
+    waiting = _file(str(tmp_path / "[SubsPlease] Tokyo Revengers - 12 (1080p) [8F25696F].mkv"), 900)
+    downloaded = _file(str(tmp_path / "Attack.on.Titan.Season.3.S03E15.Descent.720p-ViSTA" / "x.mkv"), 300)
+    for p in (os.path.dirname(same), waiting, os.path.dirname(downloaded)):
+        _old(p)
+    _medusa(monkeypatch, {
+        "tvdb267440": [{"season": 3, "episode": 18, "status": "Snatched", "file": {"location": "/lib/18.mkv", "size": 500}},
+                       {"season": 3, "episode": 15, "status": "Downloaded", "file": {"location": "/lib/15.mkv", "size": 1}}],
+        "tvdb393478": [{"season": 1, "episode": 12, "status": "Snatched", "file": {}}]},
+        [("[SubsPlease].Tokyo.Revengers.-.12.(1080p).[8F25696F].mkv", 1, 393478, 1, 12, 20261223),
+         ("Attack.on.Titan.Season.3.S03E18.Midnight.Sun.1080p.AMZN.WEB-DL.DDP2.0.HEVC-Saon", 1, 267440, 3, 18, 20261224),
+         ("Attack.on.Titan.Season.3.S03E18.Midnight.Sun.720p.AMZN.WEB-DL.DDP2.0.H.264-ViSTA", 1, 267440, 3, 18, 20261223),
+         ("Attack.on.Titan.Season.3.S03E15.Descent.720p-ViSTA", 1, 267440, 3, 15, 20261223)])
+
+    found = {os.path.basename(lo.path): lo for lo in leftovers.scan_medusa(str(tmp_path), 6)}
+
+    assert found["Attack.on.Titan.Season.3.S03E18.Midnight.Sun.720p.AMZN.WEB-DL.DDP2.0.H.264-ViSTA"].kind == "have", \
+        "the library has this very file (same size)"
+    assert found["[SubsPlease] Tokyo Revengers - 12 (1080p) [8F25696F].mkv"].kind == "import", \
+        "Snatched, and this is the release snatched"
+    assert found["Attack.on.Titan.Season.3.S03E15.Descent.720p-ViSTA"].kind == "have"
+
+
+def test_medusa_import_and_hold(tmp_path, monkeypatch, db):
+    from mediadecay import holding
+    from mediadecay.clients import medusa
+    seen = []
+    monkeypatch.setattr(medusa, "post_process", lambda d, r, failed=False: seen.append((d, r, failed)))
+    f = _file(str(tmp_path / "in" / "[SubsPlease] Tokyo Revengers - 12 (1080p) [8F25696F].mkv"))
+    leftovers.act(leftovers.Leftover("medusa", f, "import"))
+    assert seen == [(str(tmp_path / "in"), os.path.basename(f), False)]
+
+    held = []
+    monkeypatch.setattr(holding, "hold", lambda path, reason, replaced_by=None: held.append((path, reason)) or "/h/x")
+    assert leftovers.act(leftovers.Leftover("medusa", f, "have", "same file")) == "moved to the holding folder"
+    assert held[0][0] == f and "already in the library" in held[0][1]
+
+
+# --- the run ---
+
+def test_run_acts_on_auto_kinds_lists_the_rest_and_skips_an_app_that_is_down(tmp_path, monkeypatch, db):
+    sonarr_dir, medusa_dir = str(tmp_path / "sonarr"), str(tmp_path / "medusa")
+    os.makedirs(sonarr_dir), os.makedirs(medusa_dir)
+    cfg = config_mod.get_config()
+    monkeypatch.setitem(cfg, "intake", {"import_dirs": {"sonarr": sonarr_dir, "medusa": medusa_dir},
+                                        "leftovers": {"have": "auto", "unwanted": "list", "import": "auto"}})
+    monkeypatch.setitem(cfg, "sonarr", {"url": "x", "api_key": "y"})
+    monkeypatch.setitem(cfg, "medusa", {"url": "x", "api_key": "y"})
+    found = [leftovers.Leftover("sonarr", f"{sonarr_dir}/a.mkv", "have", "dup", "Show S01E01"),
+             leftovers.Leftover("sonarr", f"{sonarr_dir}/b.mkv", "unwanted", "not monitored"),
+             leftovers.Leftover("sonarr", f"{sonarr_dir}/c.mkv", "import", "wanted", target={"x": 1})]
+    monkeypatch.setattr(leftovers, "scan_arr", lambda app, folder, hours: list(found))
+    monkeypatch.setattr(leftovers, "scan_medusa", lambda folder, hours: (_ for _ in ()).throw(ConnectionError("down")))
+    acted = []
+    monkeypatch.setattr(leftovers, "act", lambda lo, dry_run=False: acted.append((lo.path, lo.kind)) or "done")
+
+    report = leftovers.run()
+
+    assert sorted(acted) == [(f"{sonarr_dir}/a.mkv", "have"), (f"{sonarr_dir}/c.mkv", "import")]
+    assert report["listed"] == 1 and report["skipped"][0][0] == "medusa"
+    from mediadecay.models import ImportLeftover
+    with db.readonly_session() as s:
+        rows = {r.path: r for r in s.query(ImportLeftover)}
+    assert set(rows) == {f"{sonarr_dir}/b.mkv", f"{sonarr_dir}/c.mkv"}, "held ones are gone; listed ones stay"
+    assert rows[f"{sonarr_dir}/c.mkv"].attempts == 1 and json.loads(rows[f"{sonarr_dir}/c.mkv"].target) == {"x": 1}
+
+    acted.clear()
+    leftovers.run()
+    assert (f"{sonarr_dir}/c.mkv", "import") not in acted, "still there after an import: listed, not retried"
+    with db.readonly_session() as s:
+        assert s.query(ImportLeftover).filter_by(path=f"{sonarr_dir}/c.mkv").one().kind == "unknown"

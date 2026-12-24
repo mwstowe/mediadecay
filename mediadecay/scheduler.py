@@ -112,10 +112,15 @@ def format_summary(outcome, dry_run: bool) -> tuple[str, bool]:
     from mediadecay.audit import summary_lines
     audit_report = getattr(outcome, "audit", None)
     lines += summary_lines(audit_report)
+    from mediadecay import leftovers
+    leftover_lines = leftovers.summary_lines(getattr(outcome, "leftovers", None))
+    if leftover_lines:
+        lines += [""] + leftover_lines
 
     has_news = bool(deletions or moves or pending or orphaned_rules or expired
                     or activated or report.removed_collections or report.errors
-                    or (audit_report is not None and audit_report.has_news))
+                    or (audit_report is not None and audit_report.has_news)
+                    or bool((getattr(outcome, "leftovers", None) or {}).get("acted")))
     return "\n".join(lines), has_news
 
 

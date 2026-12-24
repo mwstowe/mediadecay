@@ -1,5 +1,6 @@
 import functools
 import logging
+import json
 import os
 import re
 import sys
@@ -9,7 +10,7 @@ import bcrypt
 from flask import Flask, flash, redirect, render_template, request, session, url_for
 
 from mediadecay.config import get_config, load_config
-from mediadecay.db import get_session, init_db
+from mediadecay.db import get_session, init_db, session_scope
 from mediadecay.engine import sync_managed_media
 from mediadecay.models import ActionLog, Rule, Trigger
 from mediadecay.clients import sonarr, radarr, medusa
@@ -1674,6 +1675,10 @@ def create_app() -> Flask:
                 "holding_days": days,
                 "holding_dir": (form.get("holding_dir") or "").strip() or None,
                 "staging_dir": (form.get("staging_dir") or "").strip() or None,
+                "import_dirs": {a: (form.get(f"import_dir_{a}") or "").strip() or None
+                                for a in ("sonarr", "radarr", "medusa")},
+                "leftovers": {"age_hours": _int_or(form.get("leftover_hours"), None),
+                              **{k: form.get(f"leftover_{k}") for k in ("import", "have", "unwanted")}},
             }
             errors = pp.validate(values)
             if not errors:
@@ -1688,10 +1693,78 @@ def create_app() -> Flask:
                     errors = [f"Could not save: {e}"]
         else:
             values = pp.current(_load_yaml_rt(config_path))
+        from mediadecay.models import ImportLeftover
+        db = get_session()
+        try:
+            found = db.query(ImportLeftover).order_by(ImportLeftover.app, ImportLeftover.path).all()
+            db.expunge_all()
+        finally:
+            db.close()
         return render_template("postprocessing.html", values=values, errors=errors, saved=saved,
+                               leftovers=found,
                                checks=pp.CHECKS, fixes=pp.FIXES, levels=pp.LEVELS,
                                categories=sorted(((_load_yaml_rt(config_path).get("intake") or {})
                                                   .get("categories") or {}).keys()))
+
+    @app.route("/postprocessing/leftovers/check", methods=["POST"])
+    @login_required
+    def leftovers_check():
+        """Check the import folders now (as the nightly run does)."""
+        from mediadecay import leftovers
+        from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
+        if not acquire_maintenance_lock("Import leftovers"):
+            flash("Maintenance is running; try again when it is done.", "error")
+            return redirect(url_for("postprocessing_page") + "#leftovers")
+        try:
+            report = leftovers.run()
+        except Exception as e:
+            flash(f"Could not check the import folders: {e}", "error")
+            return redirect(url_for("postprocessing_page") + "#leftovers")
+        finally:
+            release_maintenance_lock()
+        lines = leftovers.summary_lines(report)
+        flash("; ".join(x.strip() for x in lines[1:]) if lines else "Nothing left in the import folders.", "info")
+        return redirect(url_for("postprocessing_page") + "#leftovers")
+
+    @app.route("/postprocessing/leftovers/<int:leftover_id>", methods=["POST"])
+    @login_required
+    def leftover_act(leftover_id):
+        """Import a listed leftover, or move it to the holding folder."""
+        from mediadecay import leftovers
+        from mediadecay.models import ActionLog, ImportLeftover
+        db = get_session()
+        try:
+            row = db.get(ImportLeftover, leftover_id)
+            if row is not None:
+                db.expunge(row)
+        finally:
+            db.close()
+        if row is None:
+            flash("That leftover is gone.", "error")
+            return redirect(url_for("postprocessing_page") + "#leftovers")
+        lo = leftovers.from_row(row)
+        if request.form.get("action") == "hold":
+            lo.kind = "unknown"  # moved to the holding folder, whatever it was
+        elif lo.kind != "import":
+            flash("Only an item the app can take can be imported.", "error")
+            return redirect(url_for("postprocessing_page") + "#leftovers")
+        try:
+            done = leftovers.act(lo)
+        except Exception as e:
+            flash(f"{os.path.basename(row.path)}: {e}", "error")
+            return redirect(url_for("postprocessing_page") + "#leftovers")
+        with session_scope() as s:
+            r = s.get(ImportLeftover, leftover_id)
+            if r is not None:
+                if lo.kind == "import":
+                    r.attempts += 1
+                else:
+                    s.delete(r)
+            s.add(ActionLog(media_title=row.title or os.path.basename(row.path),
+                            action_taken=f"leftover_{'import' if lo.kind == 'import' else 'hold'}",
+                            details=json.dumps({"app": row.app, "path": row.path, "done": done})))
+        flash(f"{os.path.basename(row.path)}: {done}.", "info")
+        return redirect(url_for("postprocessing_page") + "#leftovers")
 
     @app.route("/config", methods=["GET", "POST"])
     @login_required

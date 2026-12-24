@@ -42,14 +42,19 @@ DEFAULTS = {
     "holding_days": 7,
     "holding_dir": None,   # default: "holding" next to the database
     "staging_dir": None,   # default: "staging" next to the database
+    "import_dirs": {"sonarr": None, "radarr": None, "medusa": None},
+    "leftovers": {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list"},
 }
+LEFTOVER_MODES = ("auto", "list")
 
 
 def current(cfg: dict | None = None) -> dict:
     """The settings in effect (config file over the defaults), for the page."""
     raw = (cfg if cfg is not None else _config.get_config()).get("intake") or {}
-    out = {k: v for k, v in DEFAULTS.items() if k not in ("checks", "fixes")}
+    out = {k: v for k, v in DEFAULTS.items() if k not in ("checks", "fixes", "import_dirs", "leftovers")}
     out.update({k: raw[k] for k in out if k in raw})
+    out["import_dirs"] = {**DEFAULTS["import_dirs"], **(raw.get("import_dirs") or {})}
+    out["leftovers"] = {**DEFAULTS["leftovers"], **(raw.get("leftovers") or {})}
     out["checks"] = {**DEFAULTS["checks"], **(raw.get("checks") or {})}
     out["fixes"] = {name: bool((raw.get("fixes") or {}).get(name, True)) for name in FIXES}
     return out
@@ -74,6 +79,16 @@ def validate(s: dict) -> list[str]:
         path = s.get(key)
         if path and not os.path.isabs(path):
             errors.append(f"{label}: an absolute path, or empty for the default")
+    for app, path in (s.get("import_dirs") or {}).items():
+        if path and not os.path.isabs(path):
+            errors.append(f"{app.title()} import folder: an absolute path, or empty")
+    lo = s.get("leftovers") or {}
+    hours = lo.get("age_hours")
+    if not isinstance(hours, int) or isinstance(hours, bool) or not 1 <= hours <= 720:
+        errors.append("Leftovers: hours before an item is touched, from 1 to 720")
+    for kind in ("import", "have", "unwanted"):
+        if lo.get(kind) not in LEFTOVER_MODES:
+            errors.append("Leftovers: automatically, or list them for me")
     return errors
 
 
@@ -91,11 +106,18 @@ def write(doc, s: dict):
             intake[key] = s[key]
         elif key in intake:
             del intake[key]
-    for section in ("checks", "fixes"):
+    for section in ("checks", "fixes", "leftovers"):
         if not isinstance(intake.get(section), dict):
             intake[section] = {}
         for name, value in s[section].items():
             intake[section][name] = value
+    if not isinstance(intake.get("import_dirs"), dict):
+        intake["import_dirs"] = {}
+    for app, path in s["import_dirs"].items():
+        if path:
+            intake["import_dirs"][app] = path
+        elif app in intake["import_dirs"]:
+            del intake["import_dirs"][app]
 
 
 # --- the command line ---

@@ -20,6 +20,9 @@ def _form(client, **over):
     for name in postprocessing.FIXES:
         data[f"fix_{name}"] = "on"
     data.pop("fix_flac_to_ac3")
+    data.update({"import_dir_sonarr": "/scratch/sonarr", "import_dir_radarr": "", "import_dir_medusa": "/scratch/medusa",
+                 "leftover_hours": "6", "leftover_import": "auto", "leftover_have": "auto",
+                 "leftover_unwanted": "list"})
     data.update(over)
     return data
 
@@ -47,6 +50,8 @@ def test_saving_writes_the_intake_section_and_keeps_the_rest(config_client):  # 
     assert i["checks"]["spot"] == "warn" and i["checks"]["tail"] == "reject"
     assert i["fixes"]["flac_to_ac3"] is False and i["fixes"]["strip_tags"] is True
     assert i["holding_dir"] == "/data/holding" and "staging_dir" not in i
+    assert i["import_dirs"] == {"sonarr": "/scratch/sonarr", "medusa": "/scratch/medusa"}
+    assert i["leftovers"] == {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list"}
     assert i["categories"] == {"medusa": {"checks": {"spot": "warn"}}}, "category overrides are kept"
     assert saved["sonarr"]["api_key"] == "SONARR_SECRET", "nothing else touched"
     assert intake.settings()["samples"] == "warn", "loaded at once"
@@ -54,7 +59,9 @@ def test_saving_writes_the_intake_section_and_keeps_the_rest(config_client):  # 
 
 
 @pytest.mark.parametrize("bad", [{"holding_days": "-1"}, {"holding_days": "x"}, {"check_tail": "maybe"},
-                                 {"holding_dir": "relative/path"}, {"samples": "eat"}])
+                                 {"holding_dir": "relative/path"}, {"samples": "eat"},
+                                 {"import_dir_medusa": "scratch"}, {"leftover_hours": "0"},
+                                 {"leftover_have": "sometimes"}])
 def test_bad_values_are_refused(config_client, bad):  # noqa: F811
     before = open(config_client._cfg_path).read()
     page = config_client.post("/postprocessing", data=_form(config_client, **bad)).get_data(as_text=True)

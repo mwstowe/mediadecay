@@ -321,6 +321,33 @@ In the library, the audit flags files that are just a sample (under 15% of the s
 usual length) and replaces them: the file is deleted and the app searches again,
 without blocklisting the release, which was probably fine.
 
+
+### Import leftovers
+
+Sonarr, Radarr and Medusa ignore a download they can't or won't import (a name they
+can't read, not an upgrade, an episode nobody wants), so it stays in their import
+folder for good. Each night (and with **Check now** on the Post-processing page) every
+item in each import folder that has been untouched for 6 hours is judged with what its
+app knows. Sonarr and Radarr say what they would do with it (their manual-import
+preview); for Medusa, the episode is found from its snatch history or the name. A name
+the app can't read is matched against its grab history (the exact release name, or
+its CRC tag and group).
+
+- **To import**: the app would take it, or the episode is waiting for exactly this
+  release (Medusa: Snatched for it). The app is asked to import it (Sonarr and Radarr
+  with the episode or movie given explicitly). Automatic by default. If it is still
+  there at the next check, it is listed instead.
+- **Already have it**: the library has this file, or the app refused it as not an
+  upgrade. Moved to the holding folder. Automatic by default.
+- **Not wanted**: unmonitored, or Ignored, Skipped or Archived in Medusa, or the app
+  doesn't have the title. Listed by default (moved to the holding folder when set to
+  automatic).
+- **Not sure**: only listed.
+
+Listed items have **Import** (when the app can take them) and **Hold** buttons. Nothing
+is touched while the app has the item in its queue, and a folder whose app can't be
+reached is skipped that night. Set the folders (`intake.import_dirs`) and what is
+automatic (`intake.leftovers`) on the Post-processing page.
 ## Configuration
 
 Copy `config.yaml.example` to `config.yaml` and fill in your values.
@@ -449,6 +476,15 @@ intake:                  # all optional; the defaults are shown
   fix_library: true      # the audit applies these fixes to existing files too
   holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
   holding_days: 7        # 0: keep no copy of a replaced original
+  import_dirs:           # import folders checked for leftovers (none by default)
+    sonarr: /mnt/scratch/sonarr
+    radarr: /mnt/scratch/radarr
+    medusa: /mnt/scratch/medusa
+  leftovers:
+    age_hours: 6         # untouched this long first
+    import: auto         # auto | list
+    have: auto
+    unwanted: list
   categories:            # per-category overrides
     medusa:
       checks: {spot: warn}
@@ -564,7 +600,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.15.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.16.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.
