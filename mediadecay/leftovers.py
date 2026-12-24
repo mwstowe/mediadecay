@@ -338,10 +338,12 @@ def scan_medusa(folder, age_hours) -> list[Leftover]:
 def _import_medusa(lo: Leftover) -> str:
     from mediadecay.clients import medusa
     path = lo.path.rstrip("/")
+    # force: Medusa silently skips a file whose name its history shows as downloaded before,
+    # which is how a leftover like this one got stuck (its quality checks still apply).
     if os.path.isdir(path):
-        medusa.post_process(path, os.path.basename(path))
+        medusa.post_process(path, os.path.basename(path), force=True)
     else:
-        medusa.post_process(os.path.dirname(path), os.path.basename(path))
+        medusa.post_process(os.path.dirname(path), os.path.basename(path), force=True)
     return "asked Medusa to import it"
 
 

@@ -169,10 +169,12 @@ def test_medusa_import_and_hold(tmp_path, monkeypatch, db):
     from mediadecay import holding
     from mediadecay.clients import medusa
     seen = []
-    monkeypatch.setattr(medusa, "post_process", lambda d, r, failed=False: seen.append((d, r, failed)))
+    monkeypatch.setattr(medusa, "post_process",
+                        lambda d, r, failed=False, force=False: seen.append((d, r, failed, force)))
     f = _file(str(tmp_path / "in" / "[SubsPlease] Tokyo Revengers - 12 (1080p) [8F25696F].mkv"))
     leftovers.act(leftovers.Leftover("medusa", f, "import"))
-    assert seen == [(str(tmp_path / "in"), os.path.basename(f), False)]
+    assert seen == [(str(tmp_path / "in"), os.path.basename(f), False, True)], \
+        "forced: Medusa skips a name its history shows as downloaded before"
 
     held = []
     monkeypatch.setattr(holding, "hold", lambda path, reason, replaced_by=None: held.append((path, reason)) or "/h/x")
