@@ -528,7 +528,7 @@ def _drop_privileges(path=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check a new download before import")
-    parser.add_argument("path", help="the release folder (or file)")
+    parser.add_argument("path", nargs="?", help="the release folder (or file)")
     parser.add_argument("--category", default=None,
                         help="sonarr, radarr or medusa (default: SABnzbd's SAB_CAT)")
     parser.add_argument("--dry-run", action="store_true", help="report only; change nothing")
@@ -538,6 +538,8 @@ def main(argv=None):
                         help="when the checks pass, tell its app (Medusa, Sonarr, Radarr) to import it now")
     parser.add_argument("--failed", action="store_true",
                         help="the download failed in the downloader (default: SABnzbd's SAB_PP_STATUS)")
+    parser.add_argument("--leftovers", action="store_true",
+                        help="only check the category's import folder for leftovers (no path)")
     parser.add_argument("--config", default=None)
     from mediadecay import postprocessing
     postprocessing.add_arguments(parser)
@@ -548,10 +550,19 @@ def main(argv=None):
         postprocessing.apply_overrides(args)
     except ValueError as e:
         parser.error(str(e))
+    if not args.path and not args.leftovers:
+        parser.error("a release folder or file is needed (or --leftovers)")
     _drop_privileges(args.path)
     from mediadecay.db import init_db
     init_db()
     category = category_of(args.category or os.environ.get("SAB_CAT"))
+    from mediadecay import leftovers
+    if args.leftovers:
+        if category not in leftovers.APPS:
+            parser.error("--leftovers needs --category sonarr, radarr or medusa")
+        report = leftovers.run(dry_run=args.dry_run, apps=[category])
+        print("\n".join(leftovers.summary_lines(report)) or "Import leftovers: nothing to do")
+        return 0
     failed = args.failed or os.environ.get("SAB_PP_STATUS", "0").strip() not in ("", "0")
     if not failed and not os.path.exists(args.path):
         print(f"{sys.argv[0]}: no such path: {args.path}", file=sys.stderr)
@@ -566,6 +577,8 @@ def main(argv=None):
         print(f"Intake failed: {e}", file=sys.stderr)
         return 1
     print("\n".join(result.lines()))
+    if not args.dry_run and leftovers.run_after_intake(category, args.config):
+        print(f"  checking the {category} import folder for leftovers in the background")
     return 0
 
 

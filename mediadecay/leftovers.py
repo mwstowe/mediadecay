@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 APPS = ("sonarr", "radarr", "medusa")
 KINDS = ("import", "have", "unwanted", "unknown")
 MODES = ("auto", "list")
-DEFAULTS = {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list"}
+DEFAULTS = {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
+            "after_intake": True}
 _VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".wmv", ".mov", ".mpg", ".mpeg", ".webm"}
 _CRC = re.compile(r"\[([0-9A-F]{8})\]", re.I)
 _GROUP = re.compile(r"^\[([^\]]+)\]")
@@ -372,14 +373,63 @@ def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def run(dry_run=False) -> dict:
-    """Check every import folder; act on what the settings say is automatic, list the
-    rest. Returns {"acted": [(app, name, kind, what)], "listed": n, "skipped": [(app, why)]}."""
+def _lock_path() -> str:
+    db_path = (_config.get_config().get("database") or {}).get("path", "mediadecay.db")
+    return f"{db_path}.leftovers.lock"
+
+
+def run(dry_run=False, apps=None) -> dict:
+    """Check every import folder (or only those of `apps`); act on what the settings say is
+    automatic, list the rest. Returns {"acted": [(app, name, kind, what)], "listed": n,
+    "skipped": [(app, why)]}. One check at a time: when another is running (the nightly
+    run, a download's intake, the page), this one does nothing."""
+    import fcntl
+    report = {"acted": [], "listed": 0, "skipped": []}
+    try:
+        lock = open(_lock_path(), "a")
+    except OSError as e:
+        report["skipped"].append(("all", f"no lock file: {e}"))
+        return report
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        report["skipped"].append(("all", "another check is running"))
+        return report
+    try:
+        return _run(dry_run, apps, report)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def run_after_intake(category, config_path=None):
+    """Start a check of this category's import folder in the background, so the downloader
+    isn't kept waiting (mediadecay-intake runs this when a download has been handled)."""
+    import subprocess
+    import sys
+    if category not in APPS or category not in import_dirs() or not settings().get("after_intake", True):
+        return False
+    try:
+        cmd = [sys.executable, "-m", "mediadecay.intake", "--leftovers", "--category", category]
+        if config_path:
+            cmd += ["--config", config_path]
+        subprocess.Popen(cmd,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=os.environ.copy())
+        return True
+    except OSError as e:
+        log.info(f"Import leftovers: could not start a check after the intake: {e}")
+        return False
+
+
+def _run(dry_run, apps, report) -> dict:
     from mediadecay.db import session_scope
     from mediadecay.models import ActionLog, ImportLeftover
     cfg = settings()
-    report = {"acted": [], "listed": 0, "skipped": []}
     for app, folder in import_dirs().items():
+        if apps and app not in apps:
+            continue
         if not os.path.isdir(folder):
             report["skipped"].append((app, f"{folder} doesn't exist"))
             continue

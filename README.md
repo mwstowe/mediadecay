@@ -347,7 +347,12 @@ its CRC tag and group).
 Listed items have **Import** (when the app can take them) and **Hold** buttons. Nothing
 is touched while the app has the item in its queue, and a folder whose app can't be
 reached is skipped that night. Set the folders (`intake.import_dirs`) and what is
-automatic (`intake.leftovers`) on the Post-processing page.
+automatic (`intake.leftovers`) on the Post-processing page. Besides the nightly run,
+an app's folder is checked each time one of its downloads goes through
+`mediadecay-intake` (in the background, so the downloader isn't kept waiting;
+`intake.leftovers.after_intake: false` turns that off), and
+`mediadecay-intake --leftovers --category medusa` checks one folder by hand. One check
+runs at a time.
 ## Configuration
 
 Copy `config.yaml.example` to `config.yaml` and fill in your values.
@@ -485,6 +490,7 @@ intake:                  # all optional; the defaults are shown
     import: auto         # auto | list
     have: auto
     unwanted: list
+    after_intake: true   # also check an app's folder after each of its downloads
   categories:            # per-category overrides
     medusa:
       checks: {spot: warn}

@@ -43,7 +43,8 @@ DEFAULTS = {
     "holding_dir": None,   # default: "holding" next to the database
     "staging_dir": None,   # default: "staging" next to the database
     "import_dirs": {"sonarr": None, "radarr": None, "medusa": None},
-    "leftovers": {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list"},
+    "leftovers": {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
+                  "after_intake": True},
 }
 LEFTOVER_MODES = ("auto", "list")
 

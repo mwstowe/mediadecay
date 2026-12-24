@@ -215,3 +215,40 @@ def test_run_acts_on_auto_kinds_lists_the_rest_and_skips_an_app_that_is_down(tmp
     assert (f"{sonarr_dir}/c.mkv", "import") not in acted, "still there after an import: listed, not retried"
     with db.readonly_session() as s:
         assert s.query(ImportLeftover).filter_by(path=f"{sonarr_dir}/c.mkv").one().kind == "unknown"
+
+
+def test_one_check_at_a_time(tmp_path, monkeypatch, db):
+    import fcntl
+    monkeypatch.setattr(leftovers, "_lock_path", lambda: str(tmp_path / "lock"))
+    monkeypatch.setattr(leftovers, "_run", lambda dry_run, apps, report: {**report, "ran": apps})
+    with open(tmp_path / "lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert leftovers.run(apps=["medusa"])["skipped"] == [("all", "another check is running")]
+    assert leftovers.run(apps=["medusa"])["ran"] == ["medusa"]
+
+
+def test_after_an_intake_a_background_check_of_that_folder_starts(monkeypatch, db):
+    import subprocess
+    cfg = config_mod.get_config()
+    monkeypatch.setitem(cfg, "intake", {"import_dirs": {"medusa": "/scratch/medusa"}})
+    monkeypatch.setitem(cfg, "medusa", {"url": "x", "api_key": "y"})
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw.get("start_new_session"))))
+
+    assert leftovers.run_after_intake("medusa", "/etc/md.yaml")
+    assert started[0][0][-5:] == ["--leftovers", "--category", "medusa", "--config", "/etc/md.yaml"]
+    assert started[0][1] is True, "detached: the downloader isn't kept waiting"
+    assert not leftovers.run_after_intake("sonarr"), "no folder set for Sonarr"
+    monkeypatch.setitem(cfg, "intake", {"import_dirs": {"medusa": "/scratch/medusa"},
+                                        "leftovers": {"after_intake": False}})
+    assert not leftovers.run_after_intake("medusa")
+
+
+def test_intake_leftovers_only(monkeypatch, db):
+    from mediadecay import intake
+    monkeypatch.setattr(intake, "_drop_privileges", lambda path=None: None)
+    monkeypatch.setattr(intake._config, "load_config", lambda path=None: None)
+    runs = []
+    monkeypatch.setattr(leftovers, "run", lambda dry_run=False, apps=None: runs.append(apps) or {"acted": []})
+    assert intake.main(["--leftovers", "--category", "medusa"]) == 0
+    assert runs == [["medusa"]]
