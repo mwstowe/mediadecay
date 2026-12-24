@@ -309,6 +309,8 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("Wrong releases: list them, or fix them automatically")
     if s.get("broken_files", "replace_first") not in ("replace_first", "delete_now"):
         errors.append("Broken files: replace once a replacement is found, or delete and search right away")
+    if s.get("transcode_unplayable", "never") not in ("never", "when_no_release"):
+        errors.append("Files players can't play: never transcode, or when no playable release is found")
     if s.get("pgs_to_srt", "off") not in PGS_MODES:
         errors.append("Picture subtitles to text: off, when they're wanted, or always")
     for case in ("unneeded", "inferior"):
@@ -588,9 +590,9 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
          look=True, tidy=True) -> bool:
     if full or row is None:
         return True
-    if tidy and getattr(row, "status", None) in ("disc_image", "disc_choice") and _fixing_library():
+    if tidy and getattr(row, "status", None) in ("disc_image", "disc_choice") and _fixing_library(rule):
         return True  # a disc image waiting to be extracted
-    if tidy and not getattr(row, "tidied", False) and _fixing_library():
+    if tidy and not getattr(row, "tidied", False) and _fixing_library(rule):
         return True  # not looked at for fixes yet (the per-run limit lets the rest wait)
     if uses_original(rule) and getattr(row, "original_language", None) != original:
         return True
@@ -630,21 +632,21 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
     return False
 
 
-def _fixing_library() -> bool:
-    """Library files are tidied (fixes.py) unless `intake.fix_library` is false or every
-    fix is switched off."""
-    from mediadecay.config import get_config
+def _fixing_library(rule) -> bool:
+    """A rule's files are tidied (fixes.py) when the rule says to apply the post-processing
+    fixes (apply_fixes) and at least one of them is switched on (Post-processing page)."""
+    if not getattr(rule, "apply_fixes", True):
+        return False
     try:
-        cfg = get_config().get("intake") or {}
-        return bool(cfg.get("fix_library", True)) and any(file_fixes.enabled(f) for f in file_fixes.LIBRARY_FIXES)
+        return any(file_fixes.enabled(f) for f in file_fixes.LIBRARY_FIXES)
     except Exception:  # no readable config (a bare unit test): leave the library alone
         return False
 
 
-def _tidy(video, part, row, title, report, sources, dry_run):
+def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
     """Apply the fixes to a library file once (the title tag, FLAC, .m2ts). Returns the
     Tidied result, or None when nothing was tried (not due, or the night's limit)."""
-    if not part.file or not _fixing_library() or report.tidy_visits >= TIDY_PER_RUN:
+    if not part.file or not _fixing_library(rule) or report.tidy_visits >= TIDY_PER_RUN:
         return None
     if row is not None and getattr(row, "tidied", False) and _same_file(row, part):
         return None
@@ -1157,7 +1159,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
                        broken, integrity)
         return
-    tidied = _tidy(video, part, row, title, report, sources, dry_run)
+    tidied = _tidy(video, part, row, title, report, sources, dry_run, rule)
     if tidied is not None and not dry_run and (tidied.audio_changed or tidied.path_changed):
         return  # the file's tracks or name changed: the next run audits it fresh
     detected, audio_detected, audio_checked = _detect_untagged(video, part, row, report)
@@ -1369,7 +1371,7 @@ def _audit_disc(video, part, rule, title, row, now, dry_run, report, sources):
     status, note, candidates = "disc_image", "a disc image: Plex can't play it", None
     same = row is not None and _same_file(row, part)
     choice = getattr(row, "disc_choice", None) if same else None
-    if not file_fixes.enabled("extract_discs") or not _fixing_library():
+    if not file_fixes.enabled("extract_discs") or not _fixing_library(rule):
         note += "; extracting discs is switched off"
     elif not discs.available():
         note += "; MakeMKV isn't installed"

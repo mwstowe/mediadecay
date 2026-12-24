@@ -12,7 +12,7 @@ from tests.test_config_page import config_client  # noqa: F401,F811  (fixture)
 
 def _form(client, **over):
     data = {"csrf_token": client.csrf_token(), "enabled": "on", "medusa_failed": "medusa",
-            "samples": "warn", "fix_library": "on", "disc_ambiguous": "longest", "holding_days": "3",
+            "samples": "warn", "disc_ambiguous": "longest", "holding_days": "3",
             "holding_dir": "/data/holding", "staging_dir": ""}
     for name in postprocessing.CHECKS:
         data[f"check_{name}"] = "reject"

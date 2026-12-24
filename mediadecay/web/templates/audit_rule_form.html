@@ -97,6 +97,19 @@
     </select></label>
     <br><small style="color:#aaa;">Used when a broken file is fixed (by you, or automatically above). A broken file has nothing
     worth keeping; "right away" deletes it even if no replacement is offered yet, and lets the app keep searching.</small></p>
+  <p><label><input type="checkbox" name="apply_fixes" {% if values.apply_fixes %}checked{% endif %}>
+    Apply the post-processing fixes to these files (title tags, FLAC to AC-3, .m2ts to MKV, disc images; which ones is set
+    on the <a href="{{ url_for('postprocessing_page') }}">Post-processing</a> page)</label></p>
+
+  <p><label>A file players can't play (Dolby Vision profile 5, with no HDR10 or SDR to fall back on)<br>
+    <select name="transcode_unplayable">
+      <option value="never" {% if values.transcode_unplayable != "when_no_release" %}selected{% endif %}>replace it (as a wrong release), never transcode</option>
+      <option value="when_no_release" {% if values.transcode_unplayable == "when_no_release" %}selected{% endif %}>transcode it to 1080p SDR when no playable release is found</option>
+    </select></label>
+    <br><small style="color:#aaa;">The replacement is searched for first. Transcoding tone-maps the picture with the Dolby Vision
+    metadata applied (ffmpeg with libplacebo and Vulkan): slow without a GPU, about 11 hours for a 2-hour 4K film, so one file
+    a night in the background. Audio and subtitle tracks are copied; the original is held for a few days.</small></p>
+
   <h3>Picture subtitles</h3>
   <p><label>Copy PGS (Blu-ray picture) subtitles to text<br>
     <select name="pgs_to_srt">

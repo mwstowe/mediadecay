@@ -37,7 +37,6 @@ DEFAULTS = {
     "samples": "delete",
     "checks": {name: "reject" for name in CHECKS},
     "fixes": {name: True for name in FIXES},
-    "fix_library": True,
     "disc_ambiguous": "hold",
     "holding_days": 7,
     "holding_dir": None,   # default: "holding" next to the database
@@ -100,8 +99,9 @@ def write(doc, s: dict):
     if intake is None:
         doc["intake"] = {}
         intake = doc["intake"]
-    for key in ("enabled", "medusa_failed", "samples", "fix_library", "disc_ambiguous", "holding_days"):
+    for key in ("enabled", "medusa_failed", "samples", "disc_ambiguous", "holding_days"):
         intake[key] = s[key]
+    intake.pop("fix_library", None)  # now each audit rule's "Apply the post-processing fixes"
     for key in ("holding_dir", "staging_dir"):
         if s.get(key):
             intake[key] = s[key]

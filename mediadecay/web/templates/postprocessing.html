@@ -43,14 +43,13 @@ in the library. These are the defaults: <code>mediadecay-intake</code> can overr
     Archived episodes.</small></p>
 
   <h3>Fixes</h3>
-  <p style="color:#aaa;font-size:0.9rem;">Applied to new downloads that pass the checks{% if values.fix_library %}, and by the
-  audit to files already in the library{% endif %}. Every rewrite is verified before it replaces the file.</p>
+  <p style="color:#aaa;font-size:0.9rem;">Applied to new downloads that pass the checks, and by the audit to files already in
+  the library under the audit rules that ask for it ("Apply the post-processing fixes" on each rule). Every rewrite is
+  verified before it replaces the file.</p>
   {% for name, (label, help) in fixes.items() %}
   <p><label><input type="checkbox" name="fix_{{ name }}" {% if values.fixes[name] %}checked{% endif %}> {{ label }}</label>
     <br><small style="color:#aaa;">{{ help }}</small></p>
   {% endfor %}
-  <p><label><input type="checkbox" name="fix_library" {% if values.fix_library %}checked{% endif %}>
-    The audit applies these fixes to files already in the library too</label></p>
   <p><label>A disc with several titles that could be the film<br>
     <select name="disc_ambiguous">
       <option value="hold" {% if values.disc_ambiguous != "longest" %}selected{% endif %}>wait for me to choose (Audit page)</option>

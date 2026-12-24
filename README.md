@@ -193,6 +193,15 @@ library's.
   wrong release, but no group is blocked (groups release both encodings), and the
   replacement must say it plays without Dolby Vision: HDR in its name (HDR10, or
   DV.HDR with an HDR10 base layer), or below 2160p and not marked DV.
+- **Transcodes a file players can't play, as a last resort** (per rule, off by
+  default): Dolby Vision profile 5 whose release fix found nothing playable (Sonarr or
+  Radarr: the fix is waiting; Medusa: a week of searching) becomes 1080p SDR H.264,
+  with the picture tone-mapped using the Dolby Vision metadata (ffmpeg with libplacebo
+  and Vulkan; mesa's lavapipe without a GPU). Audio, subtitles, chapters and
+  attachments are copied, the file keeps its name (so Sonarr and Radarr don't fetch the
+  same release again), the result is verified, the original is held, and the app and
+  Plex rescan. It is slow on a CPU, about 11 hours for a 2-hour 4K film, so one file a
+  night, started after the nightly run, at the lowest CPU and disk priority.
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
@@ -248,6 +257,7 @@ The audit works without them and skips what they're needed for:
 | mkvtoolnix | writing languages into MKV files | media-video/mkvtoolnix |
 | whisper.cpp + a multilingual model | listening for the audio language | app-accessibility/whisper-cpp, app-accessibility/whisper-cpp-model-base (stowe-verlay) |
 | MakeMKV | extracting disc images | media-video/makemkv |
+| ffmpeg with libplacebo and Vulkan (+ mesa lavapipe without a GPU) | transcoding Dolby Vision profile 5 | media-video/ffmpeg[libplacebo,vulkan], media-libs/mesa[vulkan,video_cards_lavapipe] |
 | pgsrip (with OpenCV) | picture (PGS) subtitles to SRT | dev-python/pgsrip (stowe-verlay), media-libs/opencv[python] |
 | tesseract + language data | text in the picture | app-text/tesseract, app-text/tessdata_fast (with `l10n_fr l10n_es l10n_pt l10n_de l10n_it l10n_ja`) |
 
@@ -329,8 +339,9 @@ or more); a disc waiting for its title shows under Needs attention on the Audit 
 
 The audit applies the same fixes to files already in the library, once per file: up to
 200 files a night are looked at, and at most 5 of the slow ones (a FLAC conversion or a
-remux). After a remux, Sonarr, Radarr or Medusa is asked to rescan the title. Turn this
-off with `intake.fix_library: false`.
+remux). After a remux, Sonarr, Radarr or Medusa is asked to rescan the title. Each
+audit rule says whether its files get these fixes ("Apply the post-processing fixes",
+on by default), so a library can be left alone.
 
 In the library, the audit flags files that are just a sample (under 15% of the show's
 usual length) and replaces them: the file is deleted and the app searches again,
@@ -493,7 +504,6 @@ intake:                  # all optional; the defaults are shown
     extract_discs: true  # disc images (.iso, BDMV, VIDEO_TS) to MKV, with MakeMKV
   staging_dir: /data/mediadecay-staging   # where a disc's MKV is made; default: "staging" next to the database
   disc_ambiguous: hold   # hold | longest: when several titles could be the film
-  fix_library: true      # the audit applies these fixes to existing files too
   holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
   holding_days: 7        # 0: keep no copy of a replaced original
   import_dirs:           # import folders checked for leftovers (none by default)
@@ -621,7 +631,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.18.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.19.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

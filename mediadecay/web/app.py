@@ -612,6 +612,8 @@ def create_app() -> Flask:
             "burned_inferior_fixes": form.get("burned_inferior_fixes", "list"),
             "burned_inferior_block": form.get("burned_inferior_block", "never"),
             "pgs_to_srt": form.get("pgs_to_srt", "off"),
+            "apply_fixes": "apply_fixes" in form,
+            "transcode_unplayable": form.get("transcode_unplayable", "never"),
             "enabled": "enabled" in form,
         }
 
@@ -653,7 +655,8 @@ def create_app() -> Flask:
                     "if_no_preferred_audio", "subtitles", "subtitle_language", "subtitle_types",
                     "set_selection", "fetch_subtitles", "release_fixes", "broken_files",
                     "burned_unneeded_fixes", "burned_unneeded_block",
-                    "burned_inferior_fixes", "burned_inferior_block", "pgs_to_srt", "enabled")}
+                    "burned_inferior_fixes", "burned_inferior_block", "pgs_to_srt", "apply_fixes",
+                    "transcode_unplayable", "enabled")}
             else:
                 values = {"scope": request.args.get("scope", "library"),
                           "plex_library": request.args.get("plex_library"),
@@ -666,7 +669,8 @@ def create_app() -> Flask:
                           "broken_files": "replace_first",
                           "burned_unneeded_fixes": "list", "burned_unneeded_block": "never",
                           "burned_inferior_fixes": "list", "burned_inferior_block": "never",
-                          "pgs_to_srt": "off", "enabled": True}
+                          "pgs_to_srt": "off", "apply_fixes": True, "transcode_unplayable": "never",
+                          "enabled": True}
         from mediadecay import languages
 
         def _padded(value):
@@ -1671,7 +1675,6 @@ def create_app() -> Flask:
                 "samples": form.get("samples"),
                 "checks": {n: form.get(f"check_{n}") for n in pp.CHECKS},
                 "fixes": {n: f"fix_{n}" in form for n in pp.FIXES},
-                "fix_library": "fix_library" in form,
                 "disc_ambiguous": form.get("disc_ambiguous"),
                 "holding_days": days,
                 "holding_dir": (form.get("holding_dir") or "").strip() or None,

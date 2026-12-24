@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import secrets
 import threading
 from collections import namedtuple
@@ -374,6 +375,14 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
             result.leftovers = leftovers.run(dry_run=dry_run)
         except Exception as e:
             log.error(f"Import leftovers failed: {e}")
+        # A file players can't play, with no playable release found: transcoded in the
+        # background (hours), one a night (transcode.py).
+        if not dry_run:
+            from mediadecay import transcode
+            try:
+                transcode.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
+            except Exception as e:
+                log.error(f"Transcode didn't start: {e}")
 
     return result
 

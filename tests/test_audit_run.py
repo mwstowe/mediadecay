@@ -1359,12 +1359,10 @@ def test_slow_fixes_wait_for_the_nights_allowance(db, engine_mod, fake, monkeypa
         assert s.query(AuditFile).one().tidied is True
 
 
-def test_fixing_the_library_can_be_switched_off(db, engine_mod, fake, monkeypatch):
-    from mediadecay import config
-    config.get_config()["intake"] = {"fix_library": False}
+def test_fixing_the_library_can_be_switched_off_per_rule(db, engine_mod, fake, monkeypatch):
     calls = _tidy_calls(monkeypatch, [])
     fake({"Anime": [dual()]})
-    _rule(db)
+    _rule(db, apply_fixes=False)
 
     audit.run_audit()
 

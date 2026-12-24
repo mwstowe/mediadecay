@@ -177,6 +177,11 @@ class AuditRule(Base):
     burned_inferior_block: Mapped[str] = mapped_column(String, default="never")
     # PGS picture subtitles to SRT next to the video (pgs.py): off / when_wanted / always.
     pgs_to_srt: Mapped[str] = mapped_column(String, default="off")
+    # Apply the post-processing fixes (title tags, FLAC to AC-3, .m2ts, discs) to the files.
+    apply_fixes: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A file players can't play (Dolby Vision profile 5) with no playable release found:
+    # never / when_no_release (transcode.py: tone-mapped to 1080p SDR).
+    transcode_unplayable: Mapped[str] = mapped_column(String, default="never")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
