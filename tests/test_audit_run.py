@@ -1538,3 +1538,24 @@ def test_pgs_off_by_default(db, engine_mod, fake, ocr_pgs):
     _rule(db)
     audit.run_audit()
     assert ocr_pgs == []
+
+
+# --- what players can't play: Dolby Vision profile 5 ---
+
+def test_dolby_vision_profile_5_is_a_release_to_replace_without_a_group_block(db, engine_mod, fake):
+    p = Part(1, [A(11, "jpn", selected=True)], [S(21, "eng")])
+    p.videoStreams = lambda: [SimpleNamespace(DOVIPresent=True, DOVIProfile=5, DOVIBLCompatID=0)]
+    q = Part(2, [A(11, "jpn", selected=True)], [S(21, "eng")])
+    q.videoStreams = lambda: [SimpleNamespace(DOVIPresent=True, DOVIProfile=8, DOVIBLCompatID=1)]
+    fake({"Anime": [Video(100, "Cliff", [p]), Video(200, "Fine", [q])]})
+    _rule(db)
+
+    report = audit.run_audit()
+
+    assert [f[0] for f in report.foreign] == ["Cliff"]
+    with db.readonly_session() as s:
+        rows = {r.part_id: r for r in s.query(AuditFile)}
+    info = json.loads(rows["1"].foreign)
+    assert info["signals"] == ["Dolby Vision profile 5 only (no HDR10 or SDR to fall back on)"]
+    assert info["only"] == "playback" and info["playback"]["dovi"] == 5
+    assert rows["2"].foreign is None and json.loads(rows["2"].playback) == {}

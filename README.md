@@ -187,6 +187,12 @@ library's.
   foreign audio or subtitles can just be left out (English audio on, French
   subtitles off) is left alone. The Audit page lists them with the release group and
   name from Sonarr, Radarr or Medusa.
+- **Finds files most players can't play**: Dolby Vision profile 5 (or any Dolby
+  Vision without a base layer to fall back on), which Plex refuses on clients without
+  Dolby Vision ("DoVi (Profile 5) color space is not supported"). It is fixed like a
+  wrong release, but no group is blocked (groups release both encodings), and the
+  replacement must say it plays without Dolby Vision: HDR in its name (HDR10, or
+  DV.HDR with an HDR10 base layer), or below 2160p and not marked DV.
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
@@ -615,7 +621,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.17.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.18.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

@@ -182,6 +182,8 @@ def _migrate():
         _add_col("audit_rules", "burned_inferior_block", "VARCHAR", "'never'")
         _add_col("audit_rules", "pgs_to_srt", "VARCHAR", "'off'")
         _add_col("audit_files", "pgs_done", "TEXT", "NULL")
+        _add_col("audit_files", "playback", "TEXT", "NULL")
+        _add_col("release_fixes", "needs", "VARCHAR", "NULL")
         _add_col("audit_files", "integrity", "TEXT", "NULL")
         _add_col("audit_files", "audio_checked", "BOOLEAN", "0")
         _add_col("audit_files", "picture_text", "TEXT", "NULL")

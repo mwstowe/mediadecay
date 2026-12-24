@@ -220,6 +220,8 @@ class AuditFile(Base):
     # PGS tracks looked at for SRT copies: {"<lang>/<kind>": "what happened"}; {} when none
     # needed one. Kept for the same file, so each track is read once.
     pgs_done: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What players can't play (audit.playback_signals): {} or {"dovi": profile, ...}.
+    playback: Mapped[str | None] = mapped_column(Text, nullable=True)
     # A disc image (.iso) in the library: its candidate titles ([{"id", "label"}]) when the
     # audit can't tell which is the film, and the title chosen on the Audit page.
     disc_candidates: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -336,6 +338,9 @@ class ReleaseFix(Base):
     blocklisted: Mapped[bool] = mapped_column(Boolean, default=False)
     # A broken file under a rule set to "delete and search right away".
     delete_anyway: Mapped[bool] = mapped_column(Boolean, default=False)
+    # What a replacement must be besides the languages: "playable" (not Dolby Vision
+    # without a fallback: the name says HDR, or it is below 2160p and doesn't say DV).
+    needs: Mapped[str | None] = mapped_column(String, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_release: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

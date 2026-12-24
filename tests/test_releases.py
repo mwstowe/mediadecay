@@ -105,7 +105,7 @@ def test_old_findings_are_rejudged_from_what_was_measured():
     old = SimpleNamespace(rule_id=1, rule_updated_at=None, size=1, file_path="/x", status="ok",
                           foreign=json.dumps({"signals": ["audio fra first"], "languages": ["fra"]}),
                           audio_checked=True, picture_text="{}", part_id="1", audio_stream_id=None,
-                          subtitle_stream_id=None, next_search_at=None)
+                          subtitle_stream_id=None, next_search_at=None, playback="{}")
     now = SimpleNamespace(**{**vars(old), "foreign": json.dumps({"signals": ["x"], "v": audit.FOREIGN_LOGIC})})
     rule = SimpleNamespace(id=1, updated_at=datetime.min, set_selection=False, fetch_subtitles=False,
                            audio_languages="eng", subtitles="off", subtitle_language="eng",
@@ -777,3 +777,33 @@ def test_ignore_all_covers_every_current_finding_only(db):
     assert keys == {"status:subtitles_missing", "signal:subtitles only in fra"}
     assert ignores.active() == {"1": keys}
     assert ignores.entries()[0]["applies"]
+
+
+# --- Dolby Vision profile 5: another encoding of the same release ---
+
+def test_a_playable_replacement_is_needed_for_dolby_vision_profile_5():
+    fix = SimpleNamespace(bad_languages=None, want_languages=None, group=None, release_name="old", needs="playable")
+    offered = [R("Film.2026.2160p.NF.WEB-DL.DDP5.1.Atmos.DV.H.265-DepWeb"),
+               R("Film.2026.2160p.WEB.H265-CUPCAKES"),
+               R("Film.2026.2160p.NF.WEB-DL.DDP5.1.Atmos.HDR.H.265-DepWeb")]
+    assert releases._candidate(offered, fix)["title"].endswith("HDR.H.265-DepWeb")
+    assert releases._candidate(offered[:2], fix) is None
+    assert releases.playable_name("Film.2026.1080p.NF.WEB-DL.H.264-TURG")
+    assert releases.playable_name("Film.2026.2160p.WEB-DL.DV.HDR.H.265-FLUX")
+
+
+def test_dolby_vision_findings_follow_release_fixes_and_never_block():
+    rule = SimpleNamespace(enabled=True, release_fixes="auto")
+    assert releases.fix_mode({"only": "playback"}, rule) == "auto"
+    assert not releases.may_block({"only": "playback"}, rule)
+
+
+def test_the_fix_for_dolby_vision_needs_a_playable_release(apps, db):
+    row = _audit_row(db, foreign=json.dumps({"signals": ["Dolby Vision profile 5 only"], "languages": [],
+                                             "playback": {"dovi": 5}, "only": "playback"}))
+    [entry] = releases.wrong_releases()
+    assert entry["group"] is None, "no group block"
+    [fid] = releases.fix_entry(entry)
+    with db.readonly_session() as s:
+        assert s.get(ReleaseFix, fid).needs == "playable"
+    assert row.part_id == "1"

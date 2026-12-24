@@ -394,6 +394,21 @@ def picture_signals(picture, rule, original=None, plan=None) -> tuple[list, set,
     return signals, foreign, finding
 
 
+def playback_signals(part) -> tuple[list, dict | None]:
+    """A file most players can't play, whatever the rule says: Dolby Vision profile 5
+    (or any Dolby Vision without a base layer to fall back on, compatibility id 0). Its
+    colours are Dolby's own; without Dolby Vision hardware Plex refuses it ("DoVi
+    (Profile 5) color space is not supported"). Returns (signals, {"dovi": profile})."""
+    for v in (part.videoStreams() if hasattr(part, "videoStreams") else []):
+        if not getattr(v, "DOVIPresent", False):
+            continue
+        profile, compat = getattr(v, "DOVIProfile", None), getattr(v, "DOVIBLCompatID", None)
+        if profile == 5 or compat == 0:
+            return [f"Dolby Vision profile {profile} only (no HDR10 or SDR to fall back on)"], \
+                {"dovi": profile, "compat": compat}
+    return [], None
+
+
 # Bumped when what counts as a wrong release changes: files flagged under an older
 # version are re-judged (from what was measured, so it is quick).
 FOREIGN_LOGIC = 3
@@ -592,6 +607,8 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
     if (look and not getattr(row, "picture_text", None) and row.status != "broken"
             and ocr.available()):
         return True  # the picture not read yet
+    if getattr(row, "playback", None) is None and row.status != "broken":
+        return True  # not checked for what players can't play (Dolby Vision profile 5)
     if (getattr(rule, "pgs_to_srt", "off") not in (None, "off") and getattr(row, "pgs_done", None) is None
             and row.status != "broken" and pgs.available()):
         return True  # its picture subtitles not looked at yet
@@ -1224,6 +1241,12 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
     if finding and finding["case"] in BURNED_KIND and not signals and len(more) == 1:
         only = BURNED_KIND[finding["case"]]  # nothing else is wrong with the file
     signals, foreign_langs = signals + more, foreign_langs | more_langs
+    unplayable, playback = playback_signals(part)
+    if unplayable and not signals:
+        only = "playback"  # the release only needs another encoding of the same thing
+    elif unplayable:
+        only = None
+    signals = signals + unplayable
     source = None
     if (signals or status == "wrong_audio") and sources is not None:
         try:
@@ -1281,6 +1304,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audio_checked = audio_checked
         rec.picture_text = picture_text
         rec.pgs_done = pgs_done
+        rec.playback = json.dumps(playback or {}, sort_keys=True)
         if tidied is not None and not dry_run and not tidied.deferred and not tidied.blocked:
             rec.tidied = True
         elif replaced or row is None:
@@ -1294,6 +1318,8 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         info = {"signals": signals, "languages": sorted(foreign_langs), "v": FOREIGN_LOGIC}
         if finding:
             info["burned"] = finding
+        if playback:
+            info["playback"] = playback
         if only:
             info["only"] = only  # releases: this rule's burned_<only>_fixes/_block apply
         rec.foreign = json.dumps(info) if signals else None

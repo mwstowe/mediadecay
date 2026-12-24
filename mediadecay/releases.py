@@ -259,7 +259,7 @@ def rescan(source) -> None:
 # --- fixes ---
 
 def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=False,
-              keep_release=False) -> int:
+              keep_release=False, needs=None) -> int:
     """Queue replacing one file (from its AuditFile row). A replacement must have none
     of `bad_languages` (the other market's) and, when `want_languages` is given (a
     wrong-audio file), one of those or a language the app couldn't tell. `keep_release`:
@@ -279,7 +279,7 @@ def queue_fix(audit_file, bad_languages=(), want_languages=(), delete_anyway=Fal
                          release_name=audit_file.release_name, group=audit_file.release_group,
                          bad_languages=",".join(sorted(bad_languages)) or None,
                          want_languages=",".join(sorted(want_languages)) or None,
-                         delete_anyway=delete_anyway, state="queued",
+                         delete_anyway=delete_anyway, needs=needs, state="queued",
                          blocklisted=keep_release,
                          note="not blocklisted: only a sample was imported" if keep_release else None)
         s.add(fix)
@@ -309,6 +309,21 @@ def _grab_record(app, fix) -> int | None:
                  if h.get("eventType") == "grabbed" and h.get("downloadId") == download_id), None)
 
 
+_DV = re.compile(r"(?<![a-z0-9])(dv|dovi|dolby[ ._-]?vision)(?![a-z0-9])", re.I)
+_HDR = re.compile(r"(?<![a-z0-9])(hdr|hdr10|hdr10plus|hdr10\+)(?![a-z0-9])", re.I)
+_UHD = re.compile(r"(?<![0-9])(2160p|4k|uhd)(?![a-z0-9])", re.I)
+
+
+def playable_name(title) -> bool:
+    """A release name that says it plays without Dolby Vision: HDR10 (alone, or as the
+    base layer of a DV.HDR release), or below 2160p and not marked DV (web 1080p is SDR).
+    A 2160p release that says neither might be Dolby Vision only, so it doesn't count."""
+    title = title or ""
+    if _HDR.search(title):
+        return True
+    return not _UHD.search(title) and not _DV.search(title)
+
+
 def _candidate(releases, fix):
     """The best release the app offers that the block, the blocklist and the bad
     languages leave in. The app's order is its own ranking."""
@@ -325,6 +340,8 @@ def _candidate(releases, fix):
             continue
         if HARDSUB.search(r.get("title") or ""):
             continue  # burned-in subtitles can't be turned off
+        if getattr(fix, "needs", None) == "playable" and not playable_name(r.get("title")):
+            continue  # it may be Dolby Vision again, with nothing to fall back on
         codes = {languages.from_name(x.get("name")) for x in r.get("languages") or []}
         codes.discard(None)  # Unknown / Original: the app couldn't tell, so no objection
         if codes & bad:
@@ -492,7 +509,7 @@ def fix_mode(info, rule) -> str:
     if rule is None or not rule.enabled:
         return "list"
     only = (info or {}).get("only")
-    if only:
+    if only and only != "playback":
         return getattr(rule, f"burned_{only}_fixes", "list")
     return rule.release_fixes
 
@@ -501,6 +518,8 @@ def may_block(info, rule) -> bool:
     """Whether the release group may be blocked for the title: always, except for
     burned-in subtitles that are the file's only problem (the rule decides)."""
     only = (info or {}).get("only")
+    if only == "playback":
+        return False  # groups put out both encodings; only this one can't be played
     if only and rule is not None:
         return getattr(rule, f"burned_{only}_block", "never") == "per_title"
     return True
@@ -609,7 +628,8 @@ def fix_entry(entry, parts=None) -> list[int]:
                                  delete_anyway=sample or _rule_setting(row, "broken_files") == "delete_now",
                                  keep_release=sample))
         elif row.foreign:
-            ids.append(queue_fix(row, bad_languages=f["languages"]))
+            needs = "playable" if (json.loads(row.foreign) or {}).get("playback") else None
+            ids.append(queue_fix(row, bad_languages=f["languages"], needs=needs))
         else:
             ids.append(queue_fix(row, want_languages=_want_languages(row)))
     return ids
