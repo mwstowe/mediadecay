@@ -607,6 +607,8 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
     if (look and not getattr(row, "picture_text", None) and row.status != "broken"
             and ocr.available()):
         return True  # the picture not read yet
+    if look and _stale_credits(row) and ocr.available():
+        return True  # credits read before dub credits were told apart
     if getattr(row, "playback", None) is None and row.status != "broken":
         return True  # not checked for what players can't play (Dolby Vision profile 5)
     if (getattr(rule, "pgs_to_srt", "off") not in (None, "off") and getattr(row, "pgs_done", None) is None
@@ -945,11 +947,23 @@ def _load_heard(value) -> tuple[dict, list]:
     return dict(data), []
 
 
+def _stale_credits(row) -> bool:
+    """Credits judged foreign by a reading older than ocr.VERSION (it took a streaming
+    service's dub credits for the release's language): read again."""
+    try:
+        kept = json.loads(getattr(row, "picture_text", None) or "null")
+    except ValueError:
+        return False
+    return bool(kept and kept.get("credits") not in (None, "eng") and kept.get("v", 1) < ocr.VERSION)
+
+
 def _picture(video, part, row, report):
     """(ocr.check result or None, value to keep): once per file, kept with the result,
     at most OCR_PER_RUN files a run."""
     same_file = _same_file(row, part)
     kept = getattr(row, "picture_text", None) if same_file else None
+    if kept and _stale_credits(row):
+        kept = None  # read again
     if kept:
         try:
             return json.loads(kept), kept

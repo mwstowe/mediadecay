@@ -66,3 +66,31 @@ def test_french_credits(fake_ocr):
                         ["responsable", "coordinatrice", "de", "production"]]
 
     assert ocr.check("/x.mkv", 22 * 60000)["credits"] == "fra"
+
+
+def test_a_streaming_services_dub_credits_are_no_verdict():
+    """Cliff Booth (Netflix): the last minutes credit each dub in turn."""
+    frames = [
+        "nebenbesetzung anja mentz".split(),
+        "versión en español españa estudio de doblaje international sound studio dirección de doblaje "
+        "traducción dani solé netflix dubbing".split(),
+        "cast cliff reyes charlie peters".split(),
+        "vozes adicionais flavia drummond".split(),
+        "oyuncu kadrosu netflix dubbing".split(),
+    ]
+    assert ocr.credits_language(frames) is None
+
+
+def test_one_foreign_language_in_the_credits_still_counts():
+    frames = [["directed", "by", "x"], "réalisation musique doublage voix version française".split(),
+              "adaptation direction artistique".split()]
+    assert ocr.credits_language(frames) == "fra"
+
+
+def test_credits_read_by_the_old_version_are_read_again():
+    from types import SimpleNamespace
+    from mediadecay import audit
+    assert audit._stale_credits(SimpleNamespace(picture_text='{"credits": "spa", "subtitles": null}'))
+    assert not audit._stale_credits(SimpleNamespace(picture_text='{"credits": null}'))
+    assert not audit._stale_credits(SimpleNamespace(picture_text='{"credits": "eng"}')), "not a finding"
+    assert not audit._stale_credits(SimpleNamespace(picture_text=f'{{"credits": "spa", "v": {ocr.VERSION}}}'))

@@ -152,10 +152,32 @@ def check(path, duration_ms) -> dict:
     result["subtitle_frames"] = len(texts)
     if len(texts) >= SUB_MIN_FRAMES:
         result["subtitles"] = language_of([w for ws in texts for w in ws]) or "und"
-    credit_words = []
+    frames = []
     for i in range(CREDIT_FRAMES):
         t = max(0.0, seconds - CREDIT_SECONDS) + CREDIT_SECONDS * (i + 0.5) / CREDIT_FRAMES
         image = _frame(path, t, lower_quarter=False)
-        credit_words += _read(image, langs) if image else []
-    result["credits"] = language_of(credit_words, _CREDIT_VOCAB)
+        frames.append(_read(image, langs) if image else [])
+    result["credits"] = credits_language(frames)
+    result["v"] = VERSION
     return result
+
+
+# Bumped when the reading changes: pictures read by an older version are read again.
+VERSION = 2
+
+
+def credits_language(frames) -> str | None:
+    """The language of the end credits, from the words read in each frame. A streaming
+    service ends a film with the credits of each of its dubs, one language after another
+    (German, Spanish, Hungarian, ...): when the credit terms of two or more languages other
+    than English turn up in different frames, they are dub credits, not the language the
+    release was made for, and there is no verdict."""
+    per_frame = []
+    for words in frames:
+        hits = {lang: sum(1 for w in words if w in v) for lang, v in _CREDIT_VOCAB.items()}
+        best = max(hits, key=hits.get)
+        if hits[best]:
+            per_frame.append(best)
+    if len({lang for lang in per_frame if lang != "eng"}) >= 2:
+        return None
+    return language_of([w for ws in frames for w in ws], _CREDIT_VOCAB)
