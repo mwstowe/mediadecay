@@ -428,14 +428,21 @@ def _step_medusa(fix, now, budget):
             return 0
     if budget <= 0:
         return 0
+    blocked = 0
     for slug in eps:
         m = re.fullmatch(r"s(\d+)e(\d+)", slug or "")
         if m:
+            try:  # the exact release, so the search doesn't bring the same file back
+                blocked += medusa.block_release(fix.title_id, int(m.group(1)), int(m.group(2)),
+                                                fix.release_name)
+            except Exception as e:
+                log.warning(f"Release fix {fix.title}: could not record the release as failed: {e}")
             medusa.set_episode_status(fix.title_id, int(m.group(1)), int(m.group(2)), "wanted")
     medusa.backlog_search(fix.title_id, eps)
-    _note(fix.id, "searching", "episode set to Wanted; Medusa is searching (the title block keeps "
-          "the group out; Medusa can't blocklist the exact release without a failed search)",
-          attempts=fix.attempts + 1)
+    _note(fix.id, "searching", "episode set to Wanted; Medusa is searching ("
+          + ("the exact release is recorded as failed in Medusa" if blocked
+             else "Medusa has no snatch of the exact release to record as failed")
+          + ")", attempts=fix.attempts + 1, blocklisted=bool(blocked) or fix.blocklisted)
     with session_scope() as s:
         s.add(ActionLog(media_title=fix.title, action_taken="audit_replace",
                         details=json.dumps({"app": "medusa", "old": fix.release_name})))

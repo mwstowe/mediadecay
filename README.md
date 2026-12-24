@@ -182,7 +182,8 @@ library's.
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
-  blocklists the exact release (Sonarr/Radarr), and replaces the file (Medusa: the
+  blocklists the exact release (Sonarr/Radarr; Medusa: recorded as failed in its
+  failed.db when `medusa.data_dir` is set), and replaces the file (Medusa: the
   episode is set to Wanted and searched like its backlog, never with its failed
   search, which snatches other shows' Ignored episodes). A file is deleted only once a
   suitable replacement has been found, unless the rule says to delete broken files
@@ -343,6 +344,9 @@ radarr:
 medusa:
   url: https://127.0.0.1:8081
   api_key: "YOUR_KEY"
+  # Optional: Medusa's --datadir, so a replaced file's exact release is recorded as
+  # failed (failed.db) and not fetched again. MediaDecay must be able to write there.
+  data_dir: /var/lib/medusa
 
 ombi:
   url: http://127.0.0.1:5000
@@ -553,7 +557,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.14.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.14.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.

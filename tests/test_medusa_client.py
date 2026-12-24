@@ -52,3 +52,45 @@ def test_set_episode_status_other_indexer_uses_v2_patch(monkeypatch):
 
     assert seen == {"url": "https://m/api/v2/series/tvmaze67017/episodes/s03e02",
                     "json": {"status": 3}}
+
+
+def _medusa_dbs(tmp_path):
+    import sqlite3
+    main = sqlite3.connect(tmp_path / "main.db")
+    main.execute("CREATE TABLE history(action NUMERIC, date NUMERIC, showid NUMERIC, season NUMERIC, "
+                 "episode NUMERIC, quality NUMERIC, resource TEXT, provider TEXT, size NUMERIC, indexer_id NUMERIC)")
+    rows = [(2, 1, 339278, 1, 1, 0, "[finFAGs].Pop.Team.Epic.-.01.(1920x1080.WEB.AAC).[A0176128].mkv", "Nyaa", 325477990, 1),
+            (2, 2, 339278, 1, 1, 0, "[finFAGs].Pop.Team.Epic.-.01.(1920x1080.WEB.AAC).[A0176128].mkv", "Nyaa", 325477990, 1),
+            (4, 3, 339278, 1, 1, 0, "/mnt/scratch/medusa/x.mkv", "Nyaa", 1, 1),
+            (2, 4, 339278, 1, 1, 0, "[Other].Pop.Team.Epic.-.01.mkv", "Nyaa", 5, 1),
+            (2, 5, 339278, 1, 2, 0, "[finFAGs].Pop.Team.Epic.-.02.mkv", "Nyaa", 6, 1)]
+    main.executemany("INSERT INTO history VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+    main.commit()
+    main.close()
+    failed = sqlite3.connect(tmp_path / "failed.db")
+    failed.execute("CREATE TABLE failed (release TEXT, size NUMERIC, provider TEXT)")
+    failed.commit()
+    failed.close()
+
+
+def test_block_release_records_each_snatch_of_that_release(tmp_path, monkeypatch):
+    import sqlite3
+    _medusa_dbs(tmp_path)
+    monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {"data_dir": str(tmp_path)}})
+
+    n = medusa.block_release("tvdb339278", 1, 1, "[finFAGs] Pop Team Epic - 01 (1920x1080 WEB AAC) [A0176128]")
+    again = medusa.block_release("tvdb339278", 1, 1, "[finFAGs] Pop Team Epic - 01 (1920x1080 WEB AAC) [A0176128]")
+
+    rows = sqlite3.connect(tmp_path / "failed.db").execute("SELECT * FROM failed").fetchall()
+    assert n == 1 and again == 1
+    assert rows == [("_finFAGs__Pop_Team_Epic___01__1920x1080_WEB_AAC___A0176128__mkv", 325477990, "Nyaa")], \
+        "as Medusa's prepare_failed_name, once; other releases and episodes untouched"
+
+
+def test_block_release_needs_the_data_dir_and_a_match(tmp_path, monkeypatch):
+    _medusa_dbs(tmp_path)
+    monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {}})
+    assert medusa.block_release("tvdb339278", 1, 1, "[finFAGs] Pop Team Epic - 01") == 0
+    monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {"data_dir": str(tmp_path)}})
+    assert medusa.block_release("tvdb339278", 1, 1, "Nothing.Like.It") == 0
+    assert medusa.block_release("tvdb339278", 1, 1, "") == 0

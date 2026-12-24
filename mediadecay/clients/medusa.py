@@ -1,6 +1,8 @@
 import time
 import threading
 import logging
+import re
+import os
 
 import requests
 
@@ -256,6 +258,63 @@ def set_episode_status(show_slug: str, season: int, episode: int, status: str):
     if (r.json() or {}).get("result") != "success":
         raise RuntimeError(f"Medusa refused status {status} for {show_slug} "
                            f"s{season:02d}e{episode:02d}: {r.text[:200]}")
+
+
+# --- the exact release, as failed (Medusa's failed.db) ---
+
+_INDEXERS = {"tvdb": 1, "tvrage": 2, "tvmaze": 3, "tmdb": 4}
+_SNATCHED = (2, 9, 12)  # history actions: snatched, snatched proper, snatched best
+_VIDEO_EXT = re.compile(r"\.(mkv|mp4|avi|m4v|ts|m2ts|wmv|mov|nzb|torrent)$", re.I)
+
+
+def _failed_name(release: str) -> str:
+    """As Medusa's failed_history.prepare_failed_name."""
+    if release.endswith(".nzb"):
+        release = release.rpartition(".")[0]
+    return re.sub(r"\W", "_", release)
+
+
+def _same_release(a, b) -> bool:
+    def norm(x):
+        return re.sub(r"[^0-9a-z]+", "", _VIDEO_EXT.sub("", os.path.basename(x or "")).lower())
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
+def block_release(show_slug: str, season: int, episode: int, release_name: str) -> int:
+    """Record one episode's release as failed in Medusa, so no search takes it again:
+    each snatch of it (provider and size, from Medusa's history) goes into failed.db,
+    the list Medusa checks every result against. Nothing is searched or changed
+    otherwise. Needs `medusa.data_dir` (Medusa's --datadir, readable and writable by
+    MediaDecay). Returns how many snatches were recorded (0: none found, or no data_dir).
+    """
+    data_dir = (get_config().get("medusa") or {}).get("data_dir")
+    m = re.fullmatch(r"([a-z]+)(\d+)", show_slug or "")
+    if not data_dir or not m or m.group(1) not in _INDEXERS or not release_name:
+        return 0
+    import sqlite3
+    main = sqlite3.connect(f"file:{os.path.join(data_dir, 'main.db')}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = main.execute(
+            "SELECT resource, provider, size FROM history WHERE indexer_id=? AND showid=? "
+            "AND season=? AND episode=? AND action IN (?, ?, ?)",
+            (_INDEXERS[m.group(1)], int(m.group(2)), season, episode, *_SNATCHED)).fetchall()
+    finally:
+        main.close()
+    snatches = {(r, p or "", s if s is not None else -1) for r, p, s in rows if _same_release(r, release_name)}
+    if not snatches:
+        return 0
+    failed = sqlite3.connect(os.path.join(data_dir, "failed.db"), timeout=30)
+    try:
+        with failed:
+            for resource, provider, size in snatches:
+                name = _failed_name(resource)
+                if not failed.execute("SELECT 1 FROM failed WHERE release=? AND size=? AND provider=?",
+                                      (name, size, provider)).fetchone():
+                    failed.execute("INSERT INTO failed (release, size, provider) VALUES (?, ?, ?)",
+                                   (name, size, provider))
+    finally:
+        failed.close()
+    return len(snatches)
 
 
 def post_process(proc_dir: str, resource: str, failed: bool = False):

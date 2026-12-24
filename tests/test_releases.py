@@ -418,7 +418,7 @@ def test_a_file_already_replaced_is_not_deleted(apps, db):
         assert s.get(ReleaseFix, fid).state == "done"
 
 
-def test_medusa_fix_sets_wanted_and_backlog_searches(apps, db):
+def test_medusa_fix_sets_wanted_and_backlog_searches(apps, db, monkeypatch):
     row = _audit_row(db, part_id="2", source_app="medusa", source_title_id="tvdb275274",
                      source_title="Rick and Morty", source_file_id="s08e09",
                      source_episodes=json.dumps(["s08e09"]), file_path="/tv/Rick and Morty/8x09.mkv",
@@ -426,9 +426,14 @@ def test_medusa_fix_sets_wanted_and_backlog_searches(apps, db):
                      release_group="higgsboson")
     fid = releases.queue_fix(row, bad_languages=["fra"])
 
+    monkeypatch.setattr(medusa, "block_release",
+                        lambda slug, s, e, name: apps.calls.append(("block", slug, s, e, name)) or 1)
     releases.run_fixes()
-    assert apps.calls[-2:] == [("status", "tvdb275274", 8, 9, "wanted"), ("backlog", "tvdb275274", ("s08e09",))]
+    assert apps.calls[-3:] == [("block", "tvdb275274", 8, 9, "rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson"),
+                               ("status", "tvdb275274", 8, 9, "wanted"), ("backlog", "tvdb275274", ("s08e09",))]
     assert not any(c[0] == "failed_search" for c in apps.calls)
+    with db.readonly_session() as s:
+        assert "recorded as failed" in s.get(ReleaseFix, fid).note
 
     apps.medusa_eps["tvdb275274"][0]["release"] = {"name": "Rick.and.Morty.S08E09.1080p.WEB-GOOD"}
     releases.run_fixes()
