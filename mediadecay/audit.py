@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from mediadecay import discs, holding
 from mediadecay import fixes as file_fixes
-from mediadecay import ignores, ocr, progress, speech, tagging
+from mediadecay import ignores, ocr, pgs, progress, speech, tagging
 # The file checks are shared with the intake of new downloads (checks.py).
 from mediadecay.checks import BROKEN_MIN_TYPICAL, BROKEN_SHORT, _DAMAGED, broken_reason  # noqa: F401
 from mediadecay.clients import plex
@@ -42,6 +42,9 @@ SUBTITLE_MODES = ("off", "always", "when_audio_differs")
 NO_PREFERRED_AUDIO = ("report", "accept")
 BURNED_FIXES = ("ignore", "list", "auto")
 BURNED_BLOCKS = ("never", "per_title")
+PGS_MODES = ("off", "when_wanted", "always")
+# PGS tracks turned into SRT files (pgs.convert, ~15 s to a few minutes each), per run.
+PGS_PER_RUN = 20
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken",
              "disc_image", "disc_choice")
@@ -306,6 +309,8 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("Wrong releases: list them, or fix them automatically")
     if s.get("broken_files", "replace_first") not in ("replace_first", "delete_now"):
         errors.append("Broken files: replace once a replacement is found, or delete and search right away")
+    if s.get("pgs_to_srt", "off") not in PGS_MODES:
+        errors.append("Picture subtitles to text: off, when they're wanted, or always")
     for case in ("unneeded", "inferior"):
         if s.get(f"burned_{case}_fixes", "list") not in BURNED_FIXES:
             errors.append("Burned-in subtitles: ignore them, list them, or fix them automatically")
@@ -486,6 +491,8 @@ class AuditReport:
     heavy_tidied: int = 0
     discs: int = 0
     tidied: list = field(default_factory=list)           # (title, what was done), this run
+    pgs_converted: list = field(default_factory=list)    # (title, what), this run
+    pgs_converted_count: int = 0
     tags_written: list = field(default_factory=list)     # (title, changes), this run
     renamed: list = field(default_factory=list)          # (show, [episodes]) asked to rename
     open_problems: int = 0
@@ -495,7 +502,7 @@ class AuditReport:
     @property
     def has_news(self) -> bool:
         return bool(self.attention or self.selections or self.subtitles_added or self.errors
-                    or self.foreign or self.renamed or self.tidied)
+                    or self.foreign or self.renamed or self.tidied or self.pgs_converted)
 
 
 def _utcnow_naive() -> datetime:
@@ -585,6 +592,9 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
     if (look and not getattr(row, "picture_text", None) and row.status != "broken"
             and ocr.available()):
         return True  # the picture not read yet
+    if (getattr(rule, "pgs_to_srt", "off") not in (None, "off") and getattr(row, "pgs_done", None) is None
+            and row.status != "broken" and pgs.available()):
+        return True  # its picture subtitles not looked at yet
     if (row.status == "subtitles_missing" and rule.fetch_subtitles
             and (row.next_search_at is None or row.next_search_at <= now)):
         return True
@@ -1033,6 +1043,69 @@ def _write_corrections(video, part, title, fixes, keep, dry_run, report):
     return json.dumps({"tracks": found, "written": written}, sort_keys=True)
 
 
+def pgs_wanted(part, rule, plan) -> list[tuple]:
+    """(language, kind) of the PGS tracks to copy to SRT under the rule's pgs_to_srt.
+
+    when_wanted: a track in the subtitle language when the audio that plays needs
+    subtitles, and a forced track in the language of that audio or the subtitle
+    language (it is shown for the bits in another language). always: every PGS track.
+    A track with a text track of the same language and kind next to it is skipped."""
+    mode = getattr(rule, "pgs_to_srt", "off") or "off"
+    if mode == "off":
+        return []
+    streams = part.subtitleStreams()
+    text = {(norm_lang(s.languageCode), subtitle_kind(s)) for s in streams if _is_text(s)}
+    sub_lang = norm_lang(rule.subtitle_language)
+    audio_lang = norm_lang(plan.audio.languageCode) if getattr(plan, "audio", None) is not None else None
+    out = []
+    for s in streams:
+        if not pgs.is_pgs(s):
+            continue
+        lang, kind = norm_lang(s.languageCode), subtitle_kind(s)
+        if not lang or lang in _UNTAGGED or (lang, kind) in text or (lang, kind) in out:
+            continue
+        if mode == "always" \
+                or (plan.subtitles_needed and lang == sub_lang and kind != "forced") \
+                or (kind == "forced" and lang in {audio_lang, sub_lang}):
+            out.append((lang, kind))
+    return out
+
+
+def _pgs_to_srt(video, part, rule, plan, row, title, report, dry_run):
+    """Copy the wanted PGS tracks to SRT files next to the video (once per track and
+    file, PGS_PER_RUN a run). Returns (value to keep, made anything)."""
+    if getattr(rule, "pgs_to_srt", "off") in (None, "off") or not part.file \
+            or not part.file.lower().endswith((".mkv", ".mks")):
+        return (getattr(row, "pgs_done", None) if _same_file(row, part) else None), False
+    try:
+        done = json.loads(getattr(row, "pgs_done", None) or "{}") if _same_file(row, part) else {}
+    except ValueError:
+        done = {}
+    wanted = [w for w in pgs_wanted(part, rule, plan) if f"{w[0]}/{w[1]}" not in done]
+    made = False
+    for lang, kind in wanted:
+        if report.pgs_converted_count >= PGS_PER_RUN or not pgs.available():
+            return (json.dumps(done, sort_keys=True) if done or not wanted else None), made
+        report.pgs_converted_count += 1
+        progress.detail(f"reading the {lang} {kind} picture subtitles of {os.path.basename(part.file)}")
+        path, what = pgs.convert(part.file, lang, kind, dry_run=dry_run)
+        done[f"{lang}/{kind}"] = what
+        if path and what.startswith("wrote"):
+            made = True
+            report.pgs_converted.append((title, f"{lang} {kind}: {what}"))
+            if not dry_run:
+                with session_scope() as s:
+                    s.add(ActionLog(media_title=title, plex_rating_key=str(video.ratingKey),
+                                    action_taken="audit_pgs_srt",
+                                    details=json.dumps({"file": part.file, "srt": path,
+                                                        "language": lang, "kind": kind})))
+        elif not path:
+            log.info(f"Audit: {part.file}: {lang} {kind} picture subtitles: {what}")
+    if dry_run:
+        return getattr(row, "pgs_done", None), False
+    return json.dumps(done, sort_keys=True), made
+
+
 def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, report,
                 original=None, sources=None, typical_ms=None):
     part_id = str(part.id)
@@ -1070,6 +1143,18 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
     judged = plan
     if burned:
         plan = burned_plan(plan, rule, burned)
+    pgs_done, pgs_made = _pgs_to_srt(video, part, rule, judged, row, title, report, dry_run)
+    if pgs_made:
+        # Plex finds the new SRT files when it re-reads the item; the tracks are then set
+        # once more (the next run), so the text copy is chosen over the pictures.
+        try:
+            video.refresh()
+        except Exception as e:
+            log.info(f"Audit: Plex didn't re-read {title}: {e}")
+        for key in [k for k in selections if k[0] == part_id]:
+            del selections[key]
+        with session_scope() as s:
+            s.query(AuditSelection).filter(AuditSelection.part_id == part_id).delete()
 
     first_under_rule = row is None or row.rule_id != rule.id or replaced
     status, note = plan.status, plan.note
@@ -1195,6 +1280,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audio_detected = audio_detected
         rec.audio_checked = audio_checked
         rec.picture_text = picture_text
+        rec.pgs_done = pgs_done
         if tidied is not None and not dry_run and not tidied.deferred and not tidied.blocked:
             rec.tidied = True
         elif replaced or row is None:
@@ -1468,6 +1554,9 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
     if report.tidied:
         lines.append(f"Files {verb}fixed ({len(report.tidied)}):")
         lines += _capped(report.tidied, lambda t: f"{t[0]}: {t[1]}", bullet)
+    if report.pgs_converted:
+        lines.append(f"Picture subtitles {'to copy' if report.dry_run else 'copied'} to text ({len(report.pgs_converted)}):")
+        lines += _capped(report.pgs_converted, lambda t: f"{t[0]}: {t[1]}", bullet)
     if report.tags_written:
         lines.append(f"Audio languages written into files ({len(report.tags_written)}):")
         lines += _capped(report.tags_written, lambda w: f"{w[0]}: {w[1]}", bullet)

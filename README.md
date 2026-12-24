@@ -170,6 +170,14 @@ library's.
   3. the subtitle language on foreign audio: soft subtitles would be better.
   Per rule, cases 2 and 3 can each be left alone, listed on the Audit page, or fixed
   automatically, and the release group can be blocked for that title or never.
+- **Copies picture subtitles to text** (pgsrip), if the rule asks: a PGS (Blu-ray)
+  track becomes an SRT file next to the video (`Movie.en.srt`, `.en.forced.srt`,
+  `.en.sdh.srt`), which plays on every client and which the audit then picks over the
+  pictures (many players can't show PGS, so Plex burns it into the video by
+  transcoding). **When they're wanted**: a track in the subtitle language when the audio
+  that plays needs subtitles, and forced tracks in the audio's or the subtitle language;
+  **always**: every PGS track. A track that already has a text track of the same
+  language and kind is skipped; the PGS track stays in the file. 20 tracks a night.
 - **Finds broken files**: unreadable, missing audio or video, damaged near the end, or
   under half its show's usual episode length (specials excepted).
 - **Finds releases made for another market**, only when the file can't play the way
@@ -234,6 +242,7 @@ The audit works without them and skips what they're needed for:
 | mkvtoolnix | writing languages into MKV files | media-video/mkvtoolnix |
 | whisper.cpp + a multilingual model | listening for the audio language | app-accessibility/whisper-cpp, app-accessibility/whisper-cpp-model-base (stowe-verlay) |
 | MakeMKV | extracting disc images | media-video/makemkv |
+| pgsrip (with OpenCV) | picture (PGS) subtitles to SRT | dev-python/pgsrip (stowe-verlay), media-libs/opencv[python] |
 | tesseract + language data | text in the picture | app-text/tesseract, app-text/tessdata_fast (with `l10n_fr l10n_es l10n_pt l10n_de l10n_it l10n_ja`) |
 
 Users' Plex tokens come from your Plex account automatically; tokens in the config

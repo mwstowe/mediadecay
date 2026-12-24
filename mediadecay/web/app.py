@@ -611,6 +611,7 @@ def create_app() -> Flask:
             "burned_unneeded_block": form.get("burned_unneeded_block", "never"),
             "burned_inferior_fixes": form.get("burned_inferior_fixes", "list"),
             "burned_inferior_block": form.get("burned_inferior_block", "never"),
+            "pgs_to_srt": form.get("pgs_to_srt", "off"),
             "enabled": "enabled" in form,
         }
 
@@ -652,7 +653,7 @@ def create_app() -> Flask:
                     "if_no_preferred_audio", "subtitles", "subtitle_language", "subtitle_types",
                     "set_selection", "fetch_subtitles", "release_fixes", "broken_files",
                     "burned_unneeded_fixes", "burned_unneeded_block",
-                    "burned_inferior_fixes", "burned_inferior_block", "enabled")}
+                    "burned_inferior_fixes", "burned_inferior_block", "pgs_to_srt", "enabled")}
             else:
                 values = {"scope": request.args.get("scope", "library"),
                           "plex_library": request.args.get("plex_library"),
@@ -665,7 +666,7 @@ def create_app() -> Flask:
                           "broken_files": "replace_first",
                           "burned_unneeded_fixes": "list", "burned_unneeded_block": "never",
                           "burned_inferior_fixes": "list", "burned_inferior_block": "never",
-                          "enabled": True}
+                          "pgs_to_srt": "off", "enabled": True}
         from mediadecay import languages
 
         def _padded(value):

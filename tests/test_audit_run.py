@@ -1475,3 +1475,66 @@ def test_discs_can_be_switched_off(db, engine_mod, fake, monkeypatch, tmp_path):
     _rule(db)
     audit.run_audit()
     assert calls == [] and _files(db) == {"1": "disc_image"}
+
+
+# --- picture (PGS) subtitles to text ---
+
+def _pgs_film(pid=1, key=100, subs=None):
+    subs = subs if subs is not None else [S(21, "eng", codec="pgs"), S(22, "eng", "Forced", codec="pgs", forced=True)]
+    return Video(key, "Film", [Part(pid, [A(11, "jpn", selected=True)], subs)])
+
+
+@pytest.fixture
+def ocr_pgs(monkeypatch):
+    made = []
+    monkeypatch.setattr(audit.pgs, "available", lambda: True)
+    monkeypatch.setattr(audit.pgs, "convert", lambda path, lang, kind, dry_run=False:
+                        made.append((path, lang, kind)) or (f"{path}.{lang}.{kind}.srt", "wrote x.srt"))
+    return made
+
+
+def test_pgs_is_copied_to_text_when_wanted_once(db, engine_mod, fake, ocr_pgs):
+    fake({"Anime": [_pgs_film()]})
+    _rule(db, pgs_to_srt="when_wanted")
+
+    report = audit.run_audit()
+    audit.run_audit(full=True)
+
+    assert ocr_pgs == [("/media/1.mkv", "eng", "full"), ("/media/1.mkv", "eng", "forced")], \
+        "Japanese audio needs English subtitles, and the forced track is shown with it; once"
+    assert report.pgs_converted and "Picture subtitles copied to text" in "\n".join(audit.summary_lines(report))
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        assert json.loads(row.pgs_done) == {"eng/forced": "wrote x.srt", "eng/full": "wrote x.srt"}
+        assert s.query(ActionLog).filter_by(action_taken="audit_pgs_srt").count() == 2
+
+
+def test_pgs_rules_off_unneeded_and_text_already_there(db, engine_mod, fake, ocr_pgs):
+    english = Video(100, "English film", [Part(1, [A(11, "eng", selected=True)],
+                                               [S(21, "eng", codec="pgs"), S(23, "fra", codec="pgs")])])
+    has_text = Video(200, "Has text", [Part(2, [A(11, "jpn", selected=True)],
+                                            [S(21, "eng", codec="pgs"), S(24, "eng", codec="srt")])])
+    fake({"Anime": [english, has_text]})
+    _rule(db, pgs_to_srt="when_wanted", audio_languages="eng,jpn", subtitles="when_audio_differs")
+
+    audit.run_audit()
+
+    assert ocr_pgs == [], "English audio needs no subtitles; a text track of that kind is already there"
+
+
+def test_pgs_always_takes_every_track(db, engine_mod, fake, ocr_pgs):
+    english = Video(100, "English film", [Part(1, [A(11, "eng", selected=True)],
+                                               [S(21, "eng", codec="pgs"), S(23, "fra", codec="pgs")])])
+    fake({"Anime": [english]})
+    _rule(db, pgs_to_srt="always", audio_languages="eng", subtitles="when_audio_differs")
+
+    audit.run_audit()
+
+    assert sorted(ocr_pgs) == [("/media/1.mkv", "eng", "full"), ("/media/1.mkv", "fra", "full")]
+
+
+def test_pgs_off_by_default(db, engine_mod, fake, ocr_pgs):
+    fake({"Anime": [_pgs_film()]})
+    _rule(db)
+    audit.run_audit()
+    assert ocr_pgs == []

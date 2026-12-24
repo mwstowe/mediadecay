@@ -97,6 +97,18 @@
     </select></label>
     <br><small style="color:#aaa;">Used when a broken file is fixed (by you, or automatically above). A broken file has nothing
     worth keeping; "right away" deletes it even if no replacement is offered yet, and lets the app keep searching.</small></p>
+  <h3>Picture subtitles</h3>
+  <p><label>Copy PGS (Blu-ray picture) subtitles to text<br>
+    <select name="pgs_to_srt">
+      <option value="off" {% if values.pgs_to_srt not in ("when_wanted", "always") %}selected{% endif %}>no</option>
+      <option value="when_wanted" {% if values.pgs_to_srt == "when_wanted" %}selected{% endif %}>when they're wanted: subtitles in the subtitle language for audio that needs them, and forced ones</option>
+      <option value="always" {% if values.pgs_to_srt == "always" %}selected{% endif %}>always: every PGS track</option>
+    </select></label>
+    <br><small style="color:#aaa;">Many players can't show picture subtitles, so Plex turns them into part of the video, which
+    means transcoding it. The text is read by OCR into an SRT file next to the video (Movie.en.srt, .en.forced.srt,
+    .en.sdh.srt), which the audit then picks over the pictures. The PGS track stays in the file. A track with a text track of
+    the same language and kind already is skipped. Needs pgsrip (dev-python/pgsrip).</small></p>
+
   <h3>Burned-in subtitles</h3>
   <p style="max-width:44rem;"><small style="color:#aaa;">Subtitles that are part of the picture can't be turned off, and the audit
   never turns soft subtitles on over them. A language the rule doesn't want is a wrong release and follows the

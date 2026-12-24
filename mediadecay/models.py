@@ -175,6 +175,8 @@ class AuditRule(Base):
     burned_unneeded_block: Mapped[str] = mapped_column(String, default="never")
     burned_inferior_fixes: Mapped[str] = mapped_column(String, default="list")
     burned_inferior_block: Mapped[str] = mapped_column(String, default="never")
+    # PGS picture subtitles to SRT next to the video (pgs.py): off / when_wanted / always.
+    pgs_to_srt: Mapped[str] = mapped_column(String, default="off")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -215,6 +217,9 @@ class AuditFile(Base):
     picture_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Fixes (fixes.py: title, FLAC, remux) have been applied or found unneeded for this file.
     tidied: Mapped[bool] = mapped_column(Boolean, default=False)
+    # PGS tracks looked at for SRT copies: {"<lang>/<kind>": "what happened"}; {} when none
+    # needed one. Kept for the same file, so each track is read once.
+    pgs_done: Mapped[str | None] = mapped_column(Text, nullable=True)
     # A disc image (.iso) in the library: its candidate titles ([{"id", "label"}]) when the
     # audit can't tell which is the film, and the title chosen on the Audit page.
     disc_candidates: Mapped[str | None] = mapped_column(Text, nullable=True)
