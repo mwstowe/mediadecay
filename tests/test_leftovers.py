@@ -136,7 +136,7 @@ def _medusa(monkeypatch, episodes, snatches):
     from mediadecay.clients import medusa
     monkeypatch.setattr(medusa, "get_all_shows", lambda: [{"title": "Attack on Titan", "id": {"slug": "tvdb267440"}},
                                                          {"title": "Tokyo Revengers", "id": {"slug": "tvdb393478"}}])
-    monkeypatch.setattr(medusa, "get_episodes", lambda slug: episodes.get(slug, []))
+    monkeypatch.setattr(medusa, "get_episodes", lambda slug, season=None: episodes.get(slug, []))
     monkeypatch.setattr(leftovers, "_medusa_snatches", lambda: snatches)
 
 

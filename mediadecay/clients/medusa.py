@@ -206,12 +206,23 @@ def get_wanted_shows() -> list[dict]:
 
 # --- audit phase 2: release fixes ---
 
-def get_episodes(show_slug: str) -> list[dict]:
+def get_episodes(show_slug: str, season: int | None = None) -> list[dict]:
+    """A show's episodes (one season's, with `season`). Every page: a long-running show
+    (The Daily Show) has more episodes than one page holds."""
     url, headers, verify = _base()
-    r = _request_with_retry(requests.get, f"{url}/api/v2/series/{show_slug}/episodes",
-                            headers=headers, verify=verify, params={"limit": 1000})
-    _ok(r)
-    return r.json()
+    out, page, limit = [], 1, 1000
+    while True:
+        params = {"limit": limit, "page": page}
+        if season is not None:
+            params["season"] = season
+        r = _request_with_retry(requests.get, f"{url}/api/v2/series/{show_slug}/episodes",
+                                headers=headers, verify=verify, params=params)
+        _ok(r)
+        batch = r.json()
+        out += batch
+        if len(batch) < limit or page >= 50:
+            return out
+        page += 1
 
 
 def set_ignored_words(show_slug: str, words: list[str]):

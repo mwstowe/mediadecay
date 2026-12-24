@@ -94,3 +94,20 @@ def test_block_release_needs_the_data_dir_and_a_match(tmp_path, monkeypatch):
     monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {"data_dir": str(tmp_path)}})
     assert medusa.block_release("tvdb339278", 1, 1, "Nothing.Like.It") == 0
     assert medusa.block_release("tvdb339278", 1, 1, "") == 0
+
+
+def test_get_episodes_reads_every_page(monkeypatch):
+    pages = []
+
+    def get(url, **kw):
+        page = kw["params"]["page"]
+        pages.append((page, kw["params"].get("season")))
+        n = 1000 if page < 3 else 7
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, text="",
+                               json=lambda: [{"page": page}] * n)
+    monkeypatch.setattr(medusa, "_base", lambda: ("https://m", {}, True))
+    monkeypatch.setattr(medusa, "_request_with_retry", lambda method, url, **kw: get(url, **kw))
+
+    eps = medusa.get_episodes("tvdb71256", season=31)
+
+    assert len(eps) == 2007 and pages == [(1, 31), (2, 31), (3, 31)]

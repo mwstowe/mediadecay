@@ -292,7 +292,7 @@ def _judge_medusa(path, snatches, shows, episodes_of) -> Leftover:
     if show is None:
         lo.kind, lo.detail = "unwanted", "the show isn't in Medusa"
         return lo
-    ep = next((e for e in episodes_of(slug) if e.get("season") == season and e.get("episode") == number), None)
+    ep = next((e for e in episodes_of(slug, season) if e.get("season") == season and e.get("episode") == number), None)
     lo.title = f"{show} S{season:02d}E{number:02d}"
     if ep is None:
         lo.detail = f"{lo.title}: Medusa has no such episode"
@@ -328,10 +328,10 @@ def scan_medusa(folder, age_hours) -> list[Leftover]:
     snatches = _medusa_snatches()
     cache = {}
 
-    def episodes_of(slug):
-        if slug not in cache:
-            cache[slug] = medusa.get_episodes(slug)
-        return cache[slug]
+    def episodes_of(slug, season):
+        if (slug, season) not in cache:
+            cache[(slug, season)] = medusa.get_episodes(slug, season)
+        return cache[(slug, season)]
     return [_judge_medusa(p, snatches, shows, episodes_of) for p in items(folder, age_hours)]
 
 
