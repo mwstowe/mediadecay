@@ -1648,6 +1648,51 @@ def create_app() -> Flask:
             return "", 502
         return r.content, r.status_code, {"Content-Type": r.headers.get("Content-Type", "image/jpeg")}
 
+    @app.route("/postprocessing", methods=["GET", "POST"])
+    @login_required
+    def postprocessing_page():
+        """The intake's settings (new downloads) and the fixes the audit applies to the
+        library, saved to the `intake:` section of the config file."""
+        from mediadecay import postprocessing as pp
+        from mediadecay.config import load_config, validate_config
+        config_path = os.environ.get("MEDIACLEANER_CONFIG", "config.yaml")
+        errors, saved = [], False
+        if request.method == "POST":
+            form = request.form
+            try:
+                days = int(form.get("holding_days", ""))
+            except ValueError:
+                days = None
+            values = {
+                "enabled": "enabled" in form,
+                "medusa_failed": form.get("medusa_failed"),
+                "samples": form.get("samples"),
+                "checks": {n: form.get(f"check_{n}") for n in pp.CHECKS},
+                "fixes": {n: f"fix_{n}" in form for n in pp.FIXES},
+                "fix_library": "fix_library" in form,
+                "disc_ambiguous": form.get("disc_ambiguous"),
+                "holding_days": days,
+                "holding_dir": (form.get("holding_dir") or "").strip() or None,
+                "staging_dir": (form.get("staging_dir") or "").strip() or None,
+            }
+            errors = pp.validate(values)
+            if not errors:
+                try:
+                    doc = _load_yaml_rt(config_path)
+                    pp.write(doc, values)
+                    validate_config(doc)
+                    _save_yaml_rt(config_path, doc)
+                    load_config(config_path)
+                    saved = True
+                except Exception as e:
+                    errors = [f"Could not save: {e}"]
+        else:
+            values = pp.current(_load_yaml_rt(config_path))
+        return render_template("postprocessing.html", values=values, errors=errors, saved=saved,
+                               checks=pp.CHECKS, fixes=pp.FIXES, levels=pp.LEVELS,
+                               categories=sorted(((_load_yaml_rt(config_path).get("intake") or {})
+                                                  .get("categories") or {}).keys()))
+
     @app.route("/config", methods=["GET", "POST"])
     @login_required
     def config_edit():

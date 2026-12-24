@@ -539,9 +539,15 @@ def main(argv=None):
     parser.add_argument("--failed", action="store_true",
                         help="the download failed in the downloader (default: SABnzbd's SAB_PP_STATUS)")
     parser.add_argument("--config", default=None)
+    from mediadecay import postprocessing
+    postprocessing.add_arguments(parser)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     _config.load_config(args.config)
+    try:
+        postprocessing.apply_overrides(args)
+    except ValueError as e:
+        parser.error(str(e))
     _drop_privileges(args.path)
     from mediadecay.db import init_db
     init_db()

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Post-processing — MediaDecay{% endblock %}
+{% block content %}
+<h1>Post-processing</h1>
+<p style="color:#aaa;max-width:60rem;">What MediaDecay does with a new download before Sonarr, Radarr or Medusa
+imports it (SABnzbd and rqm run <code>mediadecay-intake</code>), and which fixes the audit applies to files already
+in the library. These are the defaults: <code>mediadecay-intake</code> can override each for one run
+(<code>mediadecay-intake --help</code>). Saved to the <code>intake:</code> section of the config file.</p>
+
+{% if saved %}<p style="color:#4caf50;font-weight:bold;">✓ Saved. The next download uses these settings.</p>{% endif %}
+{% if errors %}<div class="card"><ul class="error">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+
+<form method="post" style="max-width:52rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <h3>New downloads</h3>
+  <p><label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}>
+    Check new downloads (off: <code>mediadecay-intake</code> does nothing)</label></p>
+  <p><label>Samples inside a release<br>
+    <select name="samples">
+      {% for v, label in [("delete", "delete them"), ("warn", "only report them"), ("off", "don't look for them")] %}
+      <option value="{{ v }}" {% if values.samples == v %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label></p>
+
+  <p>Checks. <strong>Reject</strong>: the release is deleted and its app told (Sonarr and Radarr blocklist it and
+  search again). <strong>Warn</strong>: only reported. <strong>Off</strong>: not checked.</p>
+  <table>
+    {% for name, (label, help) in checks.items() %}
+    <tr><td>{{ label }}<br><small style="color:#aaa;">{{ help }}</small></td>
+      <td><select name="check_{{ name }}">
+        {% for level in levels %}<option value="{{ level }}" {% if values.checks[name] == level %}selected{% endif %}>{{ level }}</option>{% endfor %}
+      </select></td></tr>
+    {% endfor %}
+  </table>
+
+  <p><label>A rejected or failed Medusa download<br>
+    <select name="medusa_failed">
+      <option value="wanted" {% if values.medusa_failed != "medusa" %}selected{% endif %}>set the episode to Wanted and search</option>
+      <option value="medusa" {% if values.medusa_failed == "medusa" %}selected{% endif %}>Medusa's failed-download handling (records the release as failed)</option>
+    </select></label>
+    <br><small style="color:#aaa;">Medusa's own handling also keeps that exact release from being fetched again. Use it only
+    with Medusa's failed search fixed (stowe-verlay www-apps/medusa-1.0.29-r10); unpatched, it snatches Ignored, Skipped and
+    Archived episodes.</small></p>
+
+  <h3>Fixes</h3>
+  <p style="color:#aaa;font-size:0.9rem;">Applied to new downloads that pass the checks{% if values.fix_library %}, and by the
+  audit to files already in the library{% endif %}. Every rewrite is verified before it replaces the file.</p>
+  {% for name, (label, help) in fixes.items() %}
+  <p><label><input type="checkbox" name="fix_{{ name }}" {% if values.fixes[name] %}checked{% endif %}> {{ label }}</label>
+    <br><small style="color:#aaa;">{{ help }}</small></p>
+  {% endfor %}
+  <p><label><input type="checkbox" name="fix_library" {% if values.fix_library %}checked{% endif %}>
+    The audit applies these fixes to files already in the library too</label></p>
+  <p><label>A disc with several titles that could be the film<br>
+    <select name="disc_ambiguous">
+      <option value="hold" {% if values.disc_ambiguous != "longest" %}selected{% endif %}>wait for me to choose (Audit page)</option>
+      <option value="longest" {% if values.disc_ambiguous == "longest" %}selected{% endif %}>take the longest</option>
+    </select></label></p>
+
+  <h3>Folders</h3>
+  <p><label>Days to hold a replaced original<br>
+    <input type="number" name="holding_days" min="0" max="365" value="{{ values.holding_days if values.holding_days is not none else '' }}" style="width:6rem;"></label>
+    <br><small style="color:#aaa;">0 keeps no copy. Held originals can be restored on the Audit page.</small></p>
+  <p><label>Holding folder<br>
+    <input type="text" name="holding_dir" value="{{ values.holding_dir or '' }}" style="width:30rem;" placeholder="holding, next to the database"></label>
+    <br><small style="color:#aaa;">Outside the Plex libraries, on the same disk as the media if you can.</small></p>
+  <p><label>Staging folder (where a disc's MKV is made)<br>
+    <input type="text" name="staging_dir" value="{{ values.staging_dir or '' }}" style="width:30rem;" placeholder="staging, next to the database"></label></p>
+
+  <button type="submit" class="btn btn-primary">Save</button>
+</form>
+
+{% if categories %}
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;margin-top:1.5rem;">The config file also has settings for
+these download categories, which take the place of the ones above for them: {{ categories | join(", ") }}.
+They aren't edited here yet.</p>
+{% endif %}
+{% endblock %}

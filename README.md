@@ -249,7 +249,12 @@ Medusa imports it. SABnzbd (post-processing script) and rqm (`run_script`) call
 mediadecay-intake <release folder or file> --category sonarr|radarr|medusa [--import] [--failed] [--dry-run]
 ```
 
-(SABnzbd supplies the category itself.) `--import` tells the app to import the
+(SABnzbd supplies the category itself.) The settings below are set on the
+**Post-processing** page; `mediadecay-intake` can override any of them for one run:
+`--samples`, `--check NAME=LEVEL` (repeatable), `--fix NAME=on|off` (repeatable),
+`--medusa-failed`, `--disc-ambiguous`, `--holding-days`, `--holding-dir` and
+`--staging-dir`. The command line beats the config file (and its per-category
+settings), which beats the defaults. `--import` tells the app to import the
 download as soon as it passes (Medusa's post-processing for that folder, Sonarr's
 DownloadedEpisodesScan, Radarr's DownloadedMoviesScan), so no separate import script is
 needed. A download that failed in the downloader (`--failed`, or SABnzbd's
@@ -420,6 +425,8 @@ notifications:
 
 ### Intake
 
+Set on the Post-processing page (except `categories`, edited here for now):
+
 ```yaml
 intake:                  # all optional; the defaults are shown
   enabled: true
@@ -557,7 +564,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.14.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.15.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.
@@ -676,6 +683,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |
+| Post-processing | The intake's checks and fixes for new downloads, the fixes the audit applies to the library, and the holding and staging folders (the defaults; `mediadecay-intake` options override them for one run) |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
 While maintenance runs (nightly, from the web, the command line, an audit or release
