@@ -16,8 +16,11 @@ Automated media lifecycle management for Plex. Manages deletion and relocation o
 - Confirms with users via email before acting, with configurable grace periods and keep methods
 - Marks items waiting on a confirmation with a "Leaving Soon" poster banner (optional)
 - Audits language and subtitles: sets each user's tracks, fetches subtitles, fixes
-  language tags, finds broken files and releases made for another market, and has
-  them replaced (see [Audit](#audit))
+  language tags, copies picture subtitles to text, finds broken files, releases made
+  for another market and files players can't play, and has them replaced or, as a
+  last resort, transcoded (see [Audit](#audit))
+- Checks new downloads before Sonarr, Radarr or Medusa imports them, tidies the files,
+  and cleans up what the apps leave in their import folders (see [Intake](#intake))
 - Provides a web UI for browsing Plex libraries, managing removal and audit rules, and running maintenance
 - Reports space recovered after maintenance runs
 
@@ -144,6 +147,13 @@ library's.
   - **Burned-in subtitles in a wanted language**, two cases, each with its own pair of
     choices: leave them alone, list them, or fix them automatically; and never block
     the release group, or block it for that title.
+  - **A file players can't play** (Dolby Vision profile 5): replace it only, or also
+    transcode it when no playable release is found (off by default).
+- **Apply the post-processing fixes** to the rule's files (title tags, FLAC to AC-3,
+  `.m2ts` to MKV, disc images; on by default; which fixes exist is set on the
+  Post-processing page).
+- **Picture subtitles**: copy PGS tracks to SRT files never (default), when they're
+  wanted, or always.
 
 ### What the audit does
 
@@ -163,7 +173,8 @@ library's.
   for MKV, an in-place edit for MP4), logged, and Plex re-reads the file.
 - **Reads text in the picture** (tesseract): burned-in subtitles and end credits in
   another language. Text in only a few frames (a translated sign) is not burned-in
-  subtitles. Subtitles that are burned in can't be turned off, so the audit never
+  subtitles. Credits in two or more languages other than English one after another
+  (a streaming service crediting each of its dubs) give no verdict. Subtitles that are burned in can't be turned off, so the audit never
   turns soft subtitles on over them, and sorts them into three cases:
   1. a language the rule doesn't want: a wrong release, fixed as above;
   2. a wanted language on audio that needs no subtitles: not needed;
@@ -227,13 +238,15 @@ library's.
   renamed by Sonarr (that file) or Medusa (the show's files) once the app knows the
   real title.
 - **Reports** what needs attention (wrong audio, subtitles still missing, untagged
-  audio, original language unknown, broken files) on the Audit page and in the
-  nightly email, with everything it changed.
+  audio, original language unknown, broken files, disc images) on the Audit page and
+  in the nightly email, with everything it changed.
 
 Each kind of check is done once per file and kept, so nights after the first are
 quick; a file is checked again when it changes (a different size). Per night: 100
 untagged files and 600 tagged tracks listened to, 200 files' subtitle lines counted,
-100 files' pictures read; the rest wait for the next night. Deleting an audit rule
+100 files' pictures read, 20 picture subtitle tracks copied to text, 50 subtitle
+searches, 200 files looked at for fixes (5 slow rewrites), 1 disc image extracted and 1
+file transcoded; the rest wait for the next night. Deleting an audit rule
 clears its findings but keeps what was measured about each file, so a rule covering
 the files later doesn't measure them again.
 
@@ -241,7 +254,8 @@ the files later doesn't measure them again.
 
 Nightly, as the last steps of maintenance (after the removal rules, so nothing is
 audited and then deleted the same night): the audit, on files that are new or changed,
-whose rule changed, or that are due a step, then the release fixes. The
+whose rule changed, or that are due a step, then the release fixes, then the import
+leftovers; a transcode, if one is due, is started in the background afterwards. The
 **Maintenance** page runs the parts separately (see Manual Maintenance): the removal
 rules alone, the audit alone (**Preview audit** changes nothing; tick **Include files
 already audited** for a full audit of every covered file), or everything. No audit
@@ -258,7 +272,7 @@ The audit works without them and skips what they're needed for:
 | whisper.cpp + a multilingual model | listening for the audio language | app-accessibility/whisper-cpp, app-accessibility/whisper-cpp-model-base (stowe-verlay) |
 | MakeMKV | extracting disc images | media-video/makemkv |
 | ffmpeg with libplacebo and Vulkan (+ mesa lavapipe without a GPU) | transcoding Dolby Vision profile 5 | media-video/ffmpeg[libplacebo,vulkan], media-libs/mesa[vulkan,video_cards_lavapipe] |
-| pgsrip (with OpenCV) | picture (PGS) subtitles to SRT | dev-python/pgsrip (stowe-verlay), media-libs/opencv[python] |
+| pgsrip (with OpenCV) | picture (PGS) subtitles to SRT | dev-python/pgsrip (stowe-verlay), media-libs/opencv[python], media-libs/leptonica[png] |
 | tesseract + language data | text in the picture | app-text/tesseract, app-text/tessdata_fast (with `l10n_fr l10n_es l10n_pt l10n_de l10n_it l10n_ja`) |
 
 Users' Plex tokens come from your Plex account automatically; tokens in the config
@@ -308,7 +322,7 @@ checks are the audit's, so a file is judged the same on arrival as later:
   VIDEO_TS) and other categories are left alone.
 - Each check is `reject`, `warn` or `off`, per category if you like (see Configuration).
   The action log and the nightly email say what was done.
-- **Fixes** on what passes (each can be switched off, see Configuration):
+- **Fixes** on what passes (each can be switched off on the Post-processing page):
   - the title tag is cleared (MKV segment title; MP4 title and comment), which release
     groups use for advertising;
   - FLAC audio tracks become AC-3 (192k stereo, 448k surround; more than six channels
@@ -379,6 +393,7 @@ an app's folder is checked each time one of its downloads goes through
 `intake.leftovers.after_intake: false` turns that off), and
 `mediadecay-intake --leftovers --category medusa` checks one folder by hand. One check
 runs at a time.
+
 ## Configuration
 
 Copy `config.yaml.example` to `config.yaml` and fill in your values.
@@ -594,6 +609,9 @@ dev-python/PlexAPI ~amd64
 # optional, for the audit's listening check:
 app-accessibility/whisper-cpp ~amd64
 app-accessibility/whisper-cpp-model-base ~amd64
+# optional, for copying picture subtitles to text:
+dev-python/pgsrip ~amd64
+dev-python/cleanit ~amd64
 EOF
 
 # 3. Install (the audit's optional tools are listed under Audit → Optional tools)
@@ -633,8 +651,8 @@ and a service yourself.
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
 pip install git+https://github.com/mwstowe/mediadecay.git@v1.19.0
 # (or, from a local checkout:  pip install .)
-# The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
-# your system's packages; see Audit -> Optional tools.
+# The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
+# pgsrip) come from your system's packages; see Audit -> Optional tools.
 
 # 2. Create the directories, owned by the user that owns your media
 sudo install -d -o MEDIAUSER -g MEDIAGROUP -m 0750 /var/lib/mediadecay /var/log/mediadecay
@@ -727,7 +745,8 @@ From the web UI, **Maintenance** has three groups of buttons, each with a previe
 - **Audit only**: **Preview audit** and **Run audit**, optionally of every covered file.
   Nothing is removed.
 - **Everything (as the nightly run)**: **Preview everything** and **Run everything
-  (Live)**: the removal rules, then the audit, then the release fixes.
+  (Live)**: the removal rules, then the audit, the release fixes and the import
+  leftovers (and a transcode, if one is due, in the background).
 
 The nightly run and the command line below do everything.
 
@@ -746,11 +765,11 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
 | Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete removal rules with triggers |
-| Audit | Audit rules; wrong releases with Fix… or Ignore; blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
+| Audit | Audit rules; wrong releases and files players can't play, with Fix… or Ignore; blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |
-| Post-processing | The intake's checks and fixes for new downloads, the fixes the audit applies to the library, and the holding and staging folders (the defaults; `mediadecay-intake` options override them for one run) |
+| Post-processing | The intake's checks and fixes for new downloads (whether the audit applies them is set on each audit rule), the holding and staging folders, the import folders and what is done with their leftovers (the defaults; `mediadecay-intake` options override them for one run); the import leftovers found, with Import, Hold and Check now |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
 While maintenance runs (nightly, from the web, the command line, an audit or release

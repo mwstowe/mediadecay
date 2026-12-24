@@ -104,6 +104,16 @@ maintenance:
 #   disc_ambiguous: hold     # hold | longest: when several titles could be the film
 #   holding_dir: /data/mediadecay-holding   # outside the Plex libraries
 #   holding_days: 7          # 0: keep no copy
+#   import_dirs:             # import folders checked for leftovers (none by default)
+#     sonarr: /mnt/scratch/sonarr
+#     radarr: /mnt/scratch/radarr
+#     medusa: /mnt/scratch/medusa
+#   leftovers:
+#     age_hours: 6           # untouched this long first
+#     import: auto           # auto | list
+#     have: auto
+#     unwanted: list
+#     after_intake: true     # also check an app's folder after each of its downloads
 #   categories:              # per-category overrides
 #     medusa:
 #       checks: {spot: warn}
