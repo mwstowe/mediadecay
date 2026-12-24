@@ -499,6 +499,16 @@ def may_block(info, rule) -> bool:
     return True
 
 
+def release_keys(row) -> set[str]:
+    """The findings that make a file a wrong release (ignores.py keys): why the release
+    looks wrong, wrong audio, or a broken file."""
+    from mediadecay import ignores
+    keys = {ignores.signal_key(x) for x in ignores.signals_of(row)}
+    if row.status in ("wrong_audio", "broken"):
+        keys.add(ignores.status_key(row.status))
+    return keys
+
+
 def wrong_releases() -> list[dict]:
     """Files needing a new release, grouped: one entry per (title, group) for
     foreign-market files from a known group, one per file otherwise."""
@@ -511,10 +521,15 @@ def wrong_releases() -> list[dict]:
         fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
         rules = {r.id: r for r in s.query(AuditRule).all()}
         s.expunge_all()
+    from mediadecay import ignores
+    ignored = ignores.active()
     blocked = {(b.app, b.title_id, b.group.lower()): b for b in blocks}
     fix_of = {f.part_id: f for f in fixes}  # the latest per file
     entries, by_key = [], {}
     for r in rows:
+        keys = release_keys(r)
+        if keys and keys <= ignored.get(r.part_id, set()):
+            continue  # ignored for this file (Ignore on the Audit page)
         info = json.loads(r.foreign) if r.foreign else {}
         f = fix_of.get(r.part_id)
         item = {"part_id": r.part_id, "title": r.title, "release_name": r.release_name,
@@ -617,13 +632,19 @@ def auto_fix() -> list[tuple]:
 
 # --- discarding a file nobody needs (a broken clip) ---
 
-def discard(audit_file) -> str:
+def discard(audit_file, refetch: bool = False) -> str:
     """Delete one file through its managing app and stop the app fetching it again
     (Sonarr: unmonitor the episode; Radarr: unmonitor the movie; Medusa: delete the
-    file, then set the episode to Ignored). Only managed files. Returns what was done."""
+    file, then set the episode to Ignored). Only managed files. Returns what was done.
+
+    `refetch`: delete it and download it again instead: nothing is blocked or
+    blocklisted, the episode or movie stays monitored (Medusa: set to Wanted), and a
+    search starts right away."""
     app, title = audit_file.source_app, audit_file.source_title or audit_file.title
     eps = json.loads(audit_file.source_episodes or "[]")
-    if app == "sonarr":
+    if refetch:
+        done = _delete_and_search(audit_file, app, eps)
+    elif app == "sonarr":
         if any(str(f["id"]) == audit_file.source_file_id for f in arr.files(app, int(audit_file.source_title_id))):
             arr.delete_file(app, int(audit_file.source_file_id))
         if eps:
@@ -654,8 +675,45 @@ def discard(audit_file) -> str:
         s.query(AuditFile).filter(AuditFile.part_id == audit_file.part_id).delete()
         for fix in s.query(ReleaseFix).filter(ReleaseFix.part_id == audit_file.part_id,
                                               ReleaseFix.state.in_(("queued", "waiting", "grabbed", "searching"))):
-            fix.state, fix.note = "done", "file discarded instead"
-        s.add(ActionLog(media_title=audit_file.title, action_taken="audit_discard",
+            fix.state, fix.note = "done", ("file deleted and downloaded again instead" if refetch
+                                           else "file discarded instead")
+        s.add(ActionLog(media_title=audit_file.title,
+                        action_taken="audit_redownload" if refetch else "audit_discard",
                         details=json.dumps({"app": app, "show": title, "file": audit_file.file_path,
                                             "reason": audit_file.note})))
     return done
+
+
+def _delete_and_search(audit_file, app, eps) -> str:
+    """discard(refetch=True): the file goes, the app fetches the same thing again."""
+    if app in ("sonarr", "radarr"):
+        title_id = int(audit_file.source_title_id)
+        if audit_file.source_file_id and any(str(f["id"]) == audit_file.source_file_id
+                                             for f in arr.files(app, title_id)):
+            arr.delete_file(app, int(audit_file.source_file_id))
+        if app == "sonarr":
+            if eps:
+                arr._call(app, "put", "episode/monitor", json={"episodeIds": eps, "monitored": True})
+                arr.search_command(app, eps)
+            return "file deleted in Sonarr; the episode is searched for again"
+        arr._call(app, "put", "movie/editor", json={"movieIds": [title_id], "monitored": True})
+        arr.search_command(app, [title_id])
+        return "file deleted in Radarr; the movie is searched for again"
+    if app == "medusa":
+        if audit_file.file_path and os.path.exists(audit_file.file_path):
+            os.remove(audit_file.file_path)
+        try:  # a refresh resets the status, so it comes first
+            medusa.refresh_show(audit_file.source_title_id)
+        except Exception as e:
+            log.info(f"Medusa refresh after deleting {audit_file.title}: {e}")
+        wanted = []
+        for slug in eps:
+            m = re.fullmatch(r"s(\d+)e(\d+)", slug or "")
+            if m:
+                medusa.set_episode_status(audit_file.source_title_id, int(m.group(1)),
+                                          int(m.group(2)), "wanted")
+                wanted.append(slug)
+        if wanted:
+            medusa.backlog_search(audit_file.source_title_id, wanted)
+        return "file deleted; the episode is set to Wanted in Medusa and searched for"
+    raise RuntimeError("not managed by Sonarr, Radarr or Medusa; delete it by hand")

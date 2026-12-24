@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from mediadecay import discs, holding
 from mediadecay import fixes as file_fixes
-from mediadecay import ocr, progress, speech, tagging
+from mediadecay import ignores, ocr, progress, speech, tagging
 # The file checks are shared with the intake of new downloads (checks.py).
 from mediadecay.checks import BROKEN_MIN_TYPICAL, BROKEN_SHORT, _DAMAGED, broken_reason  # noqa: F401
 from mediadecay.clients import plex
@@ -1145,7 +1145,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
             source = sources.of(part.file)
         except Exception as e:
             report.errors.append(f"{title}: release source: {e}")
-    if signals:
+    finding_keys = {ignores.signal_key(x) for x in signals}
+    if status in ATTENTION:
+        finding_keys.add(ignores.status_key(status))
+    ignored = ignores.covered(part_id, part.size, rule, finding_keys)
+    if signals and not ignored:
         where = ""
         if source:
             where = f"{source['app']}" + (f", {source['release_group']}" if source.get("release_group") else "")
@@ -1153,7 +1157,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
 
     report.audited += 1
     report.statuses[status] += 1
-    if status in ATTENTION:
+    if status in ATTENTION and not ignored:
         report.attention.append((title, status, note))
 
     if dry_run:
@@ -1315,7 +1319,8 @@ def _record_broken(video, part, rule, title, row, now, dry_run, report, sources,
             report.errors.append(f"{title}: release source: {e}")
     report.audited += 1
     report.statuses["broken"] += 1
-    report.attention.append((title, "broken", reason))
+    if not ignores.covered(str(part.id), part.size, rule, {ignores.status_key("broken")}):
+        report.attention.append((title, "broken", reason))
     if dry_run:
         return
     part_id = str(part.id)

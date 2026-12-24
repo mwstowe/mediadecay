@@ -704,3 +704,71 @@ def test_waits_end_before_the_next_nightly_run():
     from datetime import timedelta
     assert releases.ERROR_RETRY < timedelta(days=1)
     assert releases.RETRY_AFTER < timedelta(days=7) and releases.GRAB_PATIENCE < timedelta(days=3)
+
+
+# --- delete and download again; ignoring findings for one file ---
+
+def test_delete_and_redownload_sonarr_blocks_nothing(apps, db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(arr, "_call", lambda app, m, path, **kw: calls.append((app, m, path, kw.get("json"))))
+    row = _audit_row(db, status="broken", foreign=None, note="damaged")
+
+    done = releases.discard(row, refetch=True)
+
+    assert "searched for again" in done
+    assert ("delete_file", "sonarr", 501) in apps.calls
+    assert ("search", "sonarr", (9005,)) in apps.calls, "a search starts right away"
+    assert ("sonarr", "put", "episode/monitor", {"episodeIds": [9005], "monitored": True}) in calls
+    assert not any(c[0] in ("profile", "mark_failed", "tag") for c in apps.calls), "nothing blocked"
+    with db.readonly_session() as s:
+        assert s.query(ActionLog).filter_by(action_taken="audit_redownload").count() == 1
+
+
+def test_delete_and_redownload_medusa_sets_wanted_and_searches(apps, db, monkeypatch, tmp_path):
+    clip = tmp_path / "Rick and Morty - 8x09.mkv"
+    clip.write_bytes(b"x")
+    monkeypatch.setattr(medusa, "refresh_show", lambda slug: apps.calls.append(("refresh", slug)))
+    row = _audit_row(db, status="broken", foreign=None, source_app="medusa", source_title_id="tvdb275274",
+                     source_episodes=json.dumps(["s08e09"]), file_path=str(clip))
+
+    releases.discard(row, refetch=True)
+
+    assert not clip.exists()
+    order = [c[0] for c in apps.calls]
+    assert order == ["refresh", "status", "backlog"]
+    assert ("status", "tvdb275274", 8, 9, "wanted") in apps.calls
+    assert not any(c[0] == "ignored_words" for c in apps.calls)
+
+
+def test_ignoring_one_finding_hides_it_until_the_file_or_rule_changes(apps, db):
+    from datetime import datetime
+    from mediadecay import ignores
+    stamp = datetime(2026, 12, 1)
+    row = _audit_row(db, status="broken", foreign=None, rule_id=4, rule_updated_at=stamp)
+    assert [e["files"][0]["part_id"] for e in releases.wrong_releases()] == ["1"]
+
+    ignores.add(row, {ignores.status_key("broken")})
+
+    assert releases.wrong_releases() == [], "not listed, so not fixed automatically either"
+    rule = SimpleNamespace(id=4, updated_at=stamp)
+    assert ignores.covered("1", 1, rule, {ignores.status_key("broken")})
+    assert not ignores.covered("1", 2, rule, {ignores.status_key("broken")}), "a replaced file"
+    assert not ignores.covered("1", 1, SimpleNamespace(id=4, updated_at=datetime(2026, 12, 2)),
+                               {ignores.status_key("broken")}), "the rule changed"
+    assert not ignores.covered("1", 1, rule, {ignores.status_key("broken"), ignores.signal_key("audio fra")}), \
+        "a new finding is not ignored"
+    with db.session_scope() as s:
+        s.query(AuditFile).filter_by(part_id="1").one().size = 2
+    assert len(releases.wrong_releases()) == 1, "the replaced file is listed again"
+
+
+def test_ignore_all_covers_every_current_finding_only(db):
+    from mediadecay import ignores
+    row = _audit_row(db, status="subtitles_missing",
+                     foreign=json.dumps({"signals": ["subtitles only in fra"], "languages": ["fra"]}))
+
+    keys = ignores.add(row)
+
+    assert keys == {"status:subtitles_missing", "signal:subtitles only in fra"}
+    assert ignores.active() == {"1": keys}
+    assert ignores.entries()[0]["applies"]

@@ -232,6 +232,22 @@ class AuditFile(Base):
     release_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # as the app recorded
 
 
+class AuditIgnore(Base):
+    """Findings ignored for one exact file (ignores.py): the file's size and audit rule
+    when they were ignored, so a replacement or a changed rule ends the ignore."""
+    __tablename__ = "audit_ignores"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    part_id: Mapped[str] = mapped_column(String, unique=True)
+    title: Mapped[str] = mapped_column(String)
+    file_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rule_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    keys: Mapped[str] = mapped_column(Text, default="[]")  # JSON list of finding keys
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class AuditSelection(Base):
     """When the audit set a file's tracks for one Plex user, and with which track
     settings (audit.track_settings). Set once per file, user and settings."""

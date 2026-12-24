@@ -198,6 +198,24 @@ def test_a_category_folder_or_other_category_is_never_deleted(tmp_path, minutes,
     assert os.path.exists(os.path.join(books, "x.mkv")), "only video categories are acted on"
 
 
+def test_the_release_is_handed_to_the_intake_account(tmp_path, monkeypatch):
+    """rqm's rsync runs as root: the release must belong to the account that deletes in it."""
+    folder = make(tmp_path / "scratch" / "incomplete" / "Show.S01E01", {"a.mkv": 10, "Sub/b.srt": 5})
+    chowned = []
+    monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append((os.path.relpath(path, folder), uid, gid)))
+    intake._hand_over(folder, 115, 993)
+    assert sorted(chowned) == [(".", 115, 993), ("Sub", 115, 993), ("Sub/b.srt", 115, 993), ("a.mkv", 115, 993)]
+
+
+def test_a_category_folder_or_a_missing_path_is_never_handed_over(tmp_path, monkeypatch):
+    chowned = []
+    monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append(path))
+    category = make(tmp_path / "scratch" / "medusa", {"Show/x.mkv": 10})
+    intake._hand_over(category, 115, 993)
+    intake._hand_over(str(tmp_path / "nothing" / "here" / "Show"), 115, 993)
+    assert chowned == []
+
+
 def test_a_single_file_is_judged_and_deleted(tmp_path, minutes, clean, monkeypatch):
     monkeypatch.setattr(checks, "broken_reason", lambda path, *a, **k: "no audio stream")
     monkeypatch.setattr(intake, "identify", lambda n, c: None)

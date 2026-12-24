@@ -706,8 +706,12 @@ def create_app() -> Flask:
             db.expunge_all()
         finally:
             db.close()
-        from mediadecay import releases
+        from mediadecay import ignores, releases
+        ignored = ignores.active()
+        problems = [f for f in problems
+                    if ignores.status_key(f.status) not in ignored.get(f.part_id, set())]
         return render_template("audit.html", rules=rules, counts=counts, problems=problems,
+                               ignores=ignores.entries(),
                                status=status, rule_filter=rule_filter,
                                labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION,
                                wrong=releases.wrong_releases(), blocks=releases.blocks(),
@@ -812,6 +816,82 @@ def create_app() -> Flask:
         finally:
             db.close()
         return redirect(url_for("audit_page"))
+
+    def _audit_row(part_id):
+        from mediadecay.models import AuditFile
+        db = get_session()
+        try:
+            row = db.query(AuditFile).filter(AuditFile.part_id == part_id).one_or_none()
+            if row is not None:
+                db.expunge(row)
+            return row
+        finally:
+            db.close()
+
+    @app.route("/audit/files/<part_id>/ignore", methods=["POST"])
+    @login_required
+    def audit_file_ignore(part_id):
+        """Ignore one finding of this exact file ("issue", the one shown), or all of them
+        ("all"). A new finding, a replaced file or a changed rule is not ignored."""
+        from mediadecay import ignores, releases
+        row = _audit_row(part_id)
+        if row is None:
+            flash("That file is no longer in the audit results.", "error")
+            return redirect(url_for("audit_page"))
+        what = request.form.get("what")
+        if what == "all":
+            keys = None
+        elif what == "release":
+            keys = releases.release_keys(row)
+        else:
+            keys = {ignores.status_key(row.status)}
+        done = ignores.add(row, keys)
+        if done:
+            flash(f"{row.title}: ignoring {', '.join(ignores.describe(k) for k in sorted(done))} "
+                  "for this file until it or its rule changes.", "info")
+        else:
+            flash(f"{row.title}: nothing to ignore.", "error")
+        return redirect(url_for("audit_page", status=request.form.get("status") or None))
+
+    @app.route("/audit/releases/ignore", methods=["POST"])
+    @login_required
+    def audit_release_ignore():
+        """Ignore the wrong-release findings of the files in one Wrong releases entry."""
+        from mediadecay import ignores, releases
+        count = 0
+        for part_id in request.form.getlist("part"):
+            row = _audit_row(part_id)
+            if row is not None and ignores.add(row, releases.release_keys(row)):
+                count += 1
+        flash(f"Ignoring the findings of {count} file(s) until a file or its rule changes.", "info")
+        return redirect(url_for("audit_page") + "#releases")
+
+    @app.route("/audit/ignores/<int:ignore_id>/remove", methods=["POST"])
+    @login_required
+    def audit_ignore_remove(ignore_id):
+        from mediadecay import ignores
+        ignores.remove(ignore_id)
+        flash("No longer ignored; the findings show again.", "info")
+        return redirect(url_for("audit_page") + "#ignored")
+
+    @app.route("/audit/files/<part_id>/redownload", methods=["POST"])
+    @login_required
+    def audit_file_redownload(part_id):
+        """Delete a broken file and download it again: nothing blocked or blocklisted,
+        the app searches right away (Medusa: the episode is set to Wanted)."""
+        from mediadecay import releases
+        row = _audit_row(part_id)
+        if row is None or row.status != "broken" or not row.source_app:
+            flash("Only a broken file managed by Sonarr, Radarr or Medusa can be downloaded again here.",
+                  "error")
+            return redirect(url_for("audit_page"))
+        try:
+            done = releases.discard(row, refetch=True)
+            flash(f"{row.title}: {done}.", "info")
+        except Exception as e:
+            log.warning(f"Downloading {row.title} again: {e}")
+            flash(f"Could not delete and download {row.title} again: {e}", "error")
+        return redirect(url_for("audit_page", status=request.form.get("status") or None))
 
     @app.route("/audit/files/<part_id>/discard", methods=["POST"])
     @login_required

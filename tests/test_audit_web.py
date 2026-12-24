@@ -481,3 +481,24 @@ def test_a_disc_title_can_be_chosen_on_the_audit_page(db, client):
     _post(client, "/audit/files/7/disc-title", title="9")
     with db.readonly_session() as s:
         assert s.query(AuditFile).one().disc_choice == 3, "a title the disc didn't offer is refused"
+
+
+def test_ignore_buttons_hide_a_finding_and_can_be_undone(db, client):
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="77", rating_key="77", title="Broken Thing", status="broken",
+                        file_path="/tv/x.mkv", size=5, note="damaged", source_app="sonarr"))
+    page = client.get("/audit").get_data(as_text=True)
+    assert "Broken Thing" in page and "Delete &amp; re-download" in page and "Ignore all" in page
+
+    _post(client, "/audit/files/77/ignore", what="issue")
+
+    page = client.get("/audit").get_data(as_text=True)
+    assert "Stop ignoring" in page
+    needs = page.split("Needs attention")[1].split("Ignored")[0]
+    assert "Broken Thing" not in needs
+    from mediadecay.models import AuditIgnore
+    with db.readonly_session() as s:
+        ignore_id = s.query(AuditIgnore).one().id
+    _post(client, f"/audit/ignores/{ignore_id}/remove")
+    needs = client.get("/audit").get_data(as_text=True).split("Needs attention")[1]
+    assert "Broken Thing" in needs

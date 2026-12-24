@@ -191,6 +191,14 @@ library's.
   later. Blocks can be removed on the Audit page.
 - **Deletes a broken file you don't need**: "Delete file" under Needs attention
   removes it through its app and stops the app fetching it again. Never automatic.
+- **Downloads a broken file again**: "Delete & re-download" removes it and has its app
+  search for it right away, blocking and blocklisting nothing (Sonarr and Radarr keep
+  it monitored; Medusa sets the episode to Wanted).
+- **Ignores a finding for one file**: "Ignore" (that finding) or "Ignore all" (every
+  finding the file has now) under Needs attention, and "Ignore" under Wrong releases.
+  Ignored findings aren't listed, emailed or fixed automatically. An ignore ends when
+  the file is replaced or its audit rule changes, and a finding the file didn't have
+  then still shows. The Ignored list on the Audit page undoes one.
 - **Renames "TBA" files**: an episode file still named with a placeholder title is
   renamed by Sonarr (that file) or Medusa (the show's files) once the app knows the
   real title.
@@ -534,7 +542,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.13.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.13.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract) come from
 # your system's packages; see Audit -> Optional tools.
@@ -649,7 +657,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
 | Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete removal rules with triggers |
-| Audit | Audit rules; wrong releases with Fix…; blocks MediaDecay made, with Unblock; files that need attention, with Delete file for broken ones; held originals, with Restore |
+| Audit | Audit rules; wrong releases with Fix… or Ignore; blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |

@@ -411,9 +411,27 @@ def _note_fix(video, what):
 
 # --- the command ---
 
-def _drop_privileges():
+def _hand_over(path, uid, gid):
+    """Give the release to the account the intake will run as.
+
+    rqm's rsync runs as root, so the release arrives owned by root (folders 755, files 644) and
+    only gets chowned after the intake script is done. Without this the intake, which drops
+    to the database owner, cannot delete samples or a rejected release in it."""
+    if not os.path.exists(path) or not _safe_target(path):
+        return
+    try:
+        os.lchown(path, uid, gid)
+        if os.path.isdir(path) and not os.path.islink(path):
+            for root, dirs, files in os.walk(path):
+                for name in dirs + files:
+                    os.lchown(os.path.join(root, name), uid, gid)
+    except OSError as e:
+        log.warning(f"Intake: could not hand {path} over to uid {uid}: {e}")
+
+
+def _drop_privileges(path=None):
     """Run as the owner of the database (rqm runs as root): files MediaDecay creates
-    must stay the service's own."""
+    must stay the service's own. `path` is the release, handed over first."""
     if os.geteuid() != 0:
         return
     db_path = (_config.get_config().get("database") or {}).get("path", "mediadecay.db")
@@ -421,6 +439,8 @@ def _drop_privileges():
         st = os.stat(db_path if os.path.exists(db_path) else os.path.dirname(db_path) or ".")
     except OSError:
         return
+    if path:
+        _hand_over(path, st.st_uid, st.st_gid)
     os.setgroups([])
     os.setgid(st.st_gid)
     os.setuid(st.st_uid)
@@ -438,7 +458,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     _config.load_config(args.config)
-    _drop_privileges()
+    _drop_privileges(args.path)
     from mediadecay.db import init_db
     init_db()
     category = category_of(args.category or os.environ.get("SAB_CAT"))

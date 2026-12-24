@@ -49,7 +49,13 @@ release is never fetched again, and replace the file.</p>
     <td>{{ e.files | length }}</td>
     <td style="font-size:0.85rem;">{{ e.files[0].signals }}{% if e.files[0].markers %} · name: {{ e.files[0].markers | join(", ") }}{% endif %}{% if e.files[0].app_languages %} · {{ e.app }}: {{ e.files[0].app_languages }}{% endif %}</td>
     <td style="font-size:0.85rem;">{% set states = e.files | selectattr("fix_state") | map(attribute="fix_state") | list %}{% if states %}{% for s in states | unique %}{{ s }}: {{ states | select("equalto", s) | list | length }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
-    <td>{% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}</td>
+    <td style="white-space:nowrap;">{% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}
+      <form method="post" action="{{ url_for('audit_release_ignore') }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% for f in e.files %}<input type="hidden" name="part" value="{{ f.part_id }}">{% endfor %}
+        <button class="btn btn-sm" title="Leave {{ 'this file' if e.files | length == 1 else 'these files' }} as they are: not listed, not fixed, until a file or its rule changes"
+          onclick="return confirm('Ignore this for {{ e.files | length }} file(s)? A new finding, a replaced file or a changed rule shows again.')">Ignore</button>
+      </form></td>
   </tr>
   {% endfor %}
 </table>
@@ -90,7 +96,21 @@ release is never fetched again, and replace the file.</p>
     <td>{{ labels.get(f.status, f.status) }}</td>
     <td style="font-size:0.85rem;color:#aaa;">{{ f.note or "" }}</td>
     <td style="font-size:0.85rem;">{{ f.audited_at.strftime('%Y-%m-%d') if f.audited_at else "" }}</td>
-    <td style="white-space:nowrap;">{% if f.status == "broken" and f.source_app %}
+    <td style="white-space:nowrap;">
+      <form method="post" action="{{ url_for('audit_file_ignore', part_id=f.part_id) }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="{{ status or '' }}">
+        <button class="btn btn-sm" name="what" value="issue" title="Don't report {{ labels.get(f.status, f.status) }} for this file again, until it or its rule changes">Ignore</button>
+        <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
+          onclick="return confirm('Ignore everything the audit finds about {{ f.title | e }} now? A new finding, a replaced file or a changed rule shows again.')">Ignore all</button>
+      </form>
+      {% if f.status == "broken" and f.source_app %}
+      <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="{{ status or '' }}">
+        <button class="btn btn-accent btn-sm" title="Delete this file and have {{ f.source_app | capitalize }} download it again now; nothing is blocked"
+          onclick="return confirm('Delete {{ f.title | e }} and download it again? Nothing is blocked or blocklisted; {{ f.source_app | capitalize }} searches right away{{ " (episode set to Wanted)" if f.source_app == "medusa" else "" }}.')">Delete &amp; re-download</button>
+      </form>
       <form method="post" action="{{ url_for('audit_file_discard', part_id=f.part_id) }}" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="status" value="{{ status or '' }}">
@@ -110,6 +130,26 @@ release is never fetched again, and replace the file.</p>
 </table>
 {% else %}
 <p>Nothing needs attention.</p>
+{% endif %}
+
+{% if ignores %}
+<h2 id="ignored" style="margin-top:2rem;">Ignored</h2>
+<p style="color:#aaa;font-size:0.85rem;max-width:52rem;">Findings you chose to ignore for one exact file. An ignore ends
+when the file is replaced or its audit rule changes; a finding the file didn't have then is shown as usual.</p>
+<table>
+  <tr><th>File</th><th>Ignored</th><th>Since</th><th></th></tr>
+  {% for i in ignores %}
+  <tr>
+    <td>{{ i.title }}<br><small style="color:#aaa;">{{ i.file_path or "" }}</small></td>
+    <td style="font-size:0.85rem;">{{ i.findings | join("; ") }}{% if not i.applies %} <span style="color:#aaa;">(no longer applies: the file or its rule changed)</span>{% endif %}</td>
+    <td style="font-size:0.85rem;">{{ i.created_at.strftime('%Y-%m-%d') if i.created_at else "" }}</td>
+    <td><form method="post" action="{{ url_for('audit_ignore_remove', ignore_id=i.id) }}" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm">Stop ignoring</button>
+    </form></td>
+  </tr>
+  {% endfor %}
+</table>
 {% endif %}
 
 {% if held %}
