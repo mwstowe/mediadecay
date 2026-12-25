@@ -81,7 +81,9 @@ in the library. These are the defaults: <code>mediadecay-intake</code> can overr
     <input type="number" name="leftover_hours" min="1" max="720" value="{{ values.leftovers.age_hours if values.leftovers.age_hours is not none else '' }}" style="width:6rem;"></label></p>
   {% for kind, label in [("import", "The app would take it, or the episode is waiting for it: import it"),
                           ("have", "The library already has it: move it to the holding folder"),
-                          ("unwanted", "Not wanted (unmonitored, Ignored, Skipped, Archived): move it to the holding folder")] %}
+                          ("unwanted", "Not wanted (unmonitored, Ignored, Skipped, Archived): move it to the holding folder"),
+                          ("empty", "An empty folder (the app took what was in it): remove it"),
+                          ("junk", "No video, only download leftovers (par2, .srr, .nfo, archives): move it to the holding folder")] %}
   <p><label>{{ label }}<br>
     <select name="leftover_{{ kind }}">
       <option value="auto" {% if values.leftovers[kind] == "auto" %}selected{% endif %}>automatically</option>
@@ -104,7 +106,7 @@ in the library. These are the defaults: <code>mediadecay-intake</code> can overr
   <tr>
     <td>{{ l.app }}</td>
     <td style="font-size:0.85rem;">{{ l.path.rsplit('/', 1)[-1] }}</td>
-    <td>{{ {"import": "to import", "have": "already have it", "unwanted": "not wanted", "unknown": "not sure"}.get(l.kind, l.kind) }}{% if l.title %}<br><small style="color:#aaa;">{{ l.title }}</small>{% endif %}</td>
+    <td>{{ {"import": "to import", "have": "already have it", "unwanted": "not wanted", "empty": "empty folder", "junk": "download leftovers", "unknown": "not sure"}.get(l.kind, l.kind) }}{% if l.title %}<br><small style="color:#aaa;">{{ l.title }}</small>{% endif %}</td>
     <td style="font-size:0.85rem;color:#aaa;">{{ l.detail or "" }}</td>
     <td style="font-size:0.85rem;">{{ l.size | humansize if l.size else "" }}</td>
     <td style="white-space:nowrap;">

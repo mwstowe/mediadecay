@@ -1683,7 +1683,7 @@ def create_app() -> Flask:
                                 for a in ("sonarr", "radarr", "medusa")},
                 "leftovers": {"age_hours": _int_or(form.get("leftover_hours"), None),
                               "after_intake": "leftover_after_intake" in form,
-                              **{k: form.get(f"leftover_{k}") for k in ("import", "have", "unwanted")}},
+                              **{k: form.get(f"leftover_{k}") for k in ("import", "have", "unwanted", "empty", "junk")}},
             }
             errors = pp.validate(values)
             if not errors:

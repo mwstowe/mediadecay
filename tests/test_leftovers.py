@@ -252,3 +252,41 @@ def test_intake_leftovers_only(monkeypatch, db):
     monkeypatch.setattr(leftovers, "run", lambda dry_run=False, apps=None: runs.append(apps) or {"acted": []})
     assert intake.main(["--leftovers", "--category", "medusa"]) == 0
     assert runs == [["medusa"]]
+
+
+# --- empty folders and download debris ---
+
+def test_empty_folders_and_download_debris(tmp_path, monkeypatch):
+    empty = tmp_path / "The.Boulet.Brothers.Dragula.S07E09.1080p.WEB.h264-EDITH"
+    (empty / "Sub").mkdir(parents=True)
+    junk = tmp_path / "Penn.and.Teller.Fool.Us.S02E08.720p.HDTV.x264-W4F"
+    for name in ("x.par2", "x.srr", "x.vol00+01.par2", "x.vol63+13.par2", "x.nfo"):
+        _file(str(junk / name), 50)
+    real = _file(str(tmp_path / "Show.S01E01" / "Show.S01E01.mkv"))
+    _file(str(tmp_path / "Show.S01E01" / "Show.S01E01.nfo"))
+    for p in (empty, junk, os.path.dirname(real)):
+        _old(str(p))
+    assert leftovers._debris(str(empty)).kind == "empty"
+    lo = leftovers._debris(str(junk))
+    assert lo.kind == "junk" and "par2" in lo.detail and lo.size == 250
+    assert leftovers._debris(os.path.dirname(real)) is None, "a video in it: judged by the app"
+
+    assert leftovers.act(leftovers.Leftover("medusa", str(empty), "empty")) == "removed the empty folder"
+    assert not empty.exists()
+
+
+def test_an_empty_folder_that_got_a_file_is_kept(tmp_path):
+    folder = tmp_path / "x"
+    folder.mkdir()
+    lo = leftovers.Leftover("medusa", str(folder), "empty")
+    _file(str(folder / "a.mkv"))
+    assert leftovers.act(lo).startswith("not removed") and folder.exists()
+
+
+def test_debris_is_found_before_asking_medusa(tmp_path, monkeypatch):
+    junk = tmp_path / "Penn.and.Teller.S02E08-W4F"
+    _file(str(junk / "x.par2"))
+    _old(str(junk))
+    _medusa(monkeypatch, {}, [])
+    [lo] = leftovers.scan_medusa(str(tmp_path), 6)
+    assert lo.kind == "junk" and lo.app == "medusa"

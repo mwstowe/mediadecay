@@ -43,7 +43,7 @@ DEFAULTS = {
     "staging_dir": None,   # default: "staging" next to the database
     "import_dirs": {"sonarr": None, "radarr": None, "medusa": None},
     "leftovers": {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
-                  "after_intake": True},
+                  "empty": "auto", "junk": "auto", "after_intake": True},
 }
 LEFTOVER_MODES = ("auto", "list")
 
@@ -86,7 +86,7 @@ def validate(s: dict) -> list[str]:
     hours = lo.get("age_hours")
     if not isinstance(hours, int) or isinstance(hours, bool) or not 1 <= hours <= 720:
         errors.append("Leftovers: hours before an item is touched, from 1 to 720")
-    for kind in ("import", "have", "unwanted"):
+    for kind in ("import", "have", "unwanted", "empty", "junk"):
         if lo.get(kind) not in LEFTOVER_MODES:
             errors.append("Leftovers: automatically, or list them for me")
     return errors

@@ -34,9 +34,10 @@ from mediadecay import config as _config
 log = logging.getLogger(__name__)
 
 APPS = ("sonarr", "radarr", "medusa")
-KINDS = ("import", "have", "unwanted", "unknown")
+KINDS = ("import", "have", "unwanted", "empty", "junk", "unknown")
 MODES = ("auto", "list")
 DEFAULTS = {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
+            "empty": "auto", "junk": "auto",
             "after_intake": True}
 _VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".wmv", ".mov", ".mpg", ".mpeg", ".webm"}
 _CRC = re.compile(r"\[([0-9A-F]{8})\]", re.I)
@@ -57,7 +58,7 @@ class Leftover:
 def settings() -> dict:
     cfg = _config.get_config().get("intake") or {}
     s = {**DEFAULTS, **(cfg.get("leftovers") or {})}
-    for kind in ("import", "have", "unwanted"):
+    for kind in ("import", "have", "unwanted", "empty", "junk"):
         if s.get(kind) not in MODES:
             s[kind] = DEFAULTS[kind]
     try:
@@ -218,6 +219,30 @@ def _judge_arr(app, path, previews, grabs) -> Leftover:
     return lo
 
 
+# What a download leaves behind besides the video: par2 and repair files, scene
+# metadata, archives (split or not), checksums, artwork, notes. A folder of only these
+# (no video at all) is debris: a failed download, or what an import left.
+_DEBRIS = re.compile(r"\.(par2|srr|srs|sfv|md5|sha1|nfo|nzb|txt|url|jpe?g|png|gif|db|exe|lnk|"
+                     r"rar|zip|7z|r\d{2,3}|\d{3}|part\d*|1|log|ini|html?)$", re.I)
+
+
+def _debris(path) -> Leftover | None:
+    """An empty folder, or one holding only download debris (no video): (empty / junk)."""
+    if not os.path.isdir(path):
+        return None
+    files = [os.path.join(root, f) for root, _dirs, names in os.walk(path) for f in names]
+    if not files:
+        return Leftover("", path, "empty", "an empty folder (the app took what was in it)")
+    if _videos(path):
+        return None
+    names = [os.path.basename(f) for f in files]
+    if all(_DEBRIS.search(n) for n in names):
+        size = sum(os.path.getsize(f) for f in files)
+        kinds = sorted({os.path.splitext(n)[1].lower().lstrip(".") or n for n in names})[:6]
+        return Leftover("", path, "junk", f"no video, only download leftovers ({', '.join(kinds)})", size=size)
+    return None
+
+
 def scan_arr(app, folder, age_hours) -> list[Leftover]:
     from mediadecay.clients import arr
     queued = _queue_names(app)
@@ -230,6 +255,11 @@ def scan_arr(app, folder, age_hours) -> list[Leftover]:
     out = []
     for path in items(folder, age_hours):
         if _norm(path) in queued:
+            continue
+        lo = _debris(path)
+        if lo is not None:
+            lo.app = app
+            out.append(lo)
             continue
         out.append(_judge_arr(app, path, previews, grabs))
     return out
@@ -333,7 +363,15 @@ def scan_medusa(folder, age_hours) -> list[Leftover]:
         if (slug, season) not in cache:
             cache[(slug, season)] = medusa.get_episodes(slug, season)
         return cache[(slug, season)]
-    return [_judge_medusa(p, snatches, shows, episodes_of) for p in items(folder, age_hours)]
+    out = []
+    for p in items(folder, age_hours):
+        lo = _debris(p)
+        if lo is not None:
+            lo.app = "medusa"
+            out.append(lo)
+        else:
+            out.append(_judge_medusa(p, snatches, shows, episodes_of))
+    return out
 
 
 def _import_medusa(lo: Leftover) -> str:
@@ -353,7 +391,8 @@ def _import_medusa(lo: Leftover) -> str:
 def _hold(lo: Leftover) -> str:
     from mediadecay import holding
     reason = {"have": "import leftover: already in the library",
-              "unwanted": "import leftover: not wanted"}.get(lo.kind, "import leftover")
+              "unwanted": "import leftover: not wanted",
+              "junk": "import leftover: download debris"}.get(lo.kind, "import leftover")
     dest = holding.hold(lo.path, f"{reason} ({lo.detail})")
     return "moved to the holding folder" if dest else "deleted (holding_days is 0)"
 
@@ -361,12 +400,23 @@ def _hold(lo: Leftover) -> str:
 def act(lo: Leftover, dry_run=False) -> str:
     """Do what the kind says (the page's buttons, and automatic runs)."""
     if dry_run:
-        return f"would {'import' if lo.kind == 'import' else 'hold'} it"
+        return {"import": "would import it", "empty": "would remove the empty folder"}.get(lo.kind, "would hold it")
     if lo.kind == "import":
         return _import_medusa(lo) if lo.app == "medusa" else _import_arr(lo)
-    if lo.kind in ("have", "unwanted", "unknown"):
+    if lo.kind == "empty":
+        return _remove_empty(lo.path)
+    if lo.kind in ("have", "unwanted", "junk", "unknown"):
         return _hold(lo)
     return "nothing to do"
+
+
+def _remove_empty(path) -> str:
+    """Remove a folder that holds no files (only, if any, other empty folders)."""
+    if any(names for _root, _dirs, names in os.walk(path)):
+        return "not removed: it isn't empty any more"
+    for root, dirs, _names in sorted(os.walk(path, topdown=False), key=lambda t: -len(t[0])):
+        os.rmdir(root)
+    return "removed the empty folder"
 
 
 def _utcnow():

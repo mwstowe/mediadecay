@@ -382,6 +382,11 @@ its CRC tag and group).
 - **Not wanted**: unmonitored, or Ignored, Skipped or Archived in Medusa, or the app
   doesn't have the title. Listed by default (moved to the holding folder when set to
   automatic).
+- **Empty folder**: the app took what was in it and left the folder. Removed.
+  Automatic by default.
+- **Download leftovers**: no video, only what a download leaves behind (par2 and
+  repair files, `.srr`, `.nfo`, checksums, archives, artwork), for example a download
+  that failed. Moved to the holding folder. Automatic by default.
 - **Not sure**: only listed.
 
 Listed items have **Import** (when the app can take them) and **Hold** buttons. Nothing
@@ -530,6 +535,8 @@ intake:                  # all optional; the defaults are shown
     import: auto         # auto | list
     have: auto
     unwanted: list
+    empty: auto          # an empty folder: removed
+    junk: auto           # no video, only download leftovers: held
     after_intake: true   # also check an app's folder after each of its downloads
   categories:            # per-category overrides
     medusa:
@@ -649,7 +656,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.19.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.19.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

@@ -22,7 +22,8 @@ def _form(client, **over):
     data.pop("fix_flac_to_ac3")
     data.update({"import_dir_sonarr": "/scratch/sonarr", "import_dir_radarr": "", "import_dir_medusa": "/scratch/medusa",
                  "leftover_hours": "6", "leftover_import": "auto", "leftover_have": "auto",
-                 "leftover_unwanted": "list", "leftover_after_intake": "on"})
+                 "leftover_unwanted": "list", "leftover_empty": "auto", "leftover_junk": "list",
+                 "leftover_after_intake": "on"})
     data.update(over)
     return data
 
@@ -52,7 +53,7 @@ def test_saving_writes_the_intake_section_and_keeps_the_rest(config_client):  # 
     assert i["holding_dir"] == "/data/holding" and "staging_dir" not in i
     assert i["import_dirs"] == {"sonarr": "/scratch/sonarr", "medusa": "/scratch/medusa"}
     assert i["leftovers"] == {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
-                              "after_intake": True}
+                              "empty": "auto", "junk": "list", "after_intake": True}
     assert i["categories"] == {"medusa": {"checks": {"spot": "warn"}}}, "category overrides are kept"
     assert saved["sonarr"]["api_key"] == "SONARR_SECRET", "nothing else touched"
     assert intake.settings()["samples"] == "warn", "loaded at once"
