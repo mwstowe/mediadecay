@@ -118,16 +118,30 @@ def candidates(now=None) -> list:
     with readonly_session() as s:
         rows = s.query(AuditFile).filter(AuditFile.playback.like('%"dovi"%')).all()
         for row in rows:
+            if not (row.file_path and os.path.exists(row.file_path)):
+                continue
             fix = s.query(ReleaseFix).filter(ReleaseFix.part_id == row.part_id).order_by(ReleaseFix.id.desc()).first()
+            if requested(row):  # "Transcode" on the Audit page: whatever the rule says
+                s.expunge(row)
+                out.insert(0, (row, fix.id if fix is not None else None))
+                continue
             if fix is None or not _rule_allows(row.rule_id):
                 continue
             stuck = fix.state == "waiting" or (
                 fix.state == "searching" and fix.updated_at
                 and now - fix.updated_at > timedelta(days=MEDUSA_PATIENCE_DAYS))
-            if stuck and row.file_path and os.path.exists(row.file_path):
+            if stuck:
                 s.expunge(row)
                 out.append((row, fix.id))
     return out
+
+
+def requested(row) -> bool:
+    """You asked for this file to be transcoded (Transcode on the Audit page)."""
+    try:
+        return (json.loads(getattr(row, "pending", None) or "null") or {}).get("kind") == "transcode"
+    except (ValueError, AttributeError):
+        return False
 
 
 def _lock_path() -> str:
@@ -158,14 +172,16 @@ def run_one(dry_run=False) -> str | None:
         with session_scope() as s:
             s.add(ActionLog(media_title=row.title, action_taken="audit_transcode",
                             details=json.dumps({"file": row.file_path, "done": done, "what": what})))
-            fix = s.get(ReleaseFix, fix_id)
-            if fix is not None and done:
+            fix = s.get(ReleaseFix, fix_id) if fix_id else None
+            if fix is not None and done and fix.state != "done":
                 fix.state, fix.note = "done", what
             rec = s.query(AuditFile).filter(AuditFile.part_id == row.part_id).one_or_none()
-            if rec is not None and done:
-                rec.playback = None  # checked again by the next audit
-            elif rec is not None:
-                rec.note = f"transcoding: {what}"
+            if rec is not None:
+                rec.pending = None
+                if done:
+                    rec.playback = None  # checked again by the next audit
+                else:
+                    rec.note = f"transcoding: {what}"
         if done:
             _tell_apps(row)
         return f"{row.title}: {what}"

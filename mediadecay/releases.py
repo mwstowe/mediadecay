@@ -593,6 +593,7 @@ def wrong_releases() -> list[dict]:
                 "mode": fix_mode(info, rules.get(r.rule_id)),
                 "status": r.status, "note": r.note, "audited_at": r.audited_at,
                 "playback": bool(info.get("playback")), "source_app": r.source_app,
+                "pending": getattr(r, "pending", None),
                 "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
         group = (r.release_group if (r.foreign and r.release_group)
                  and may_block(info, rules.get(r.rule_id)) else None)

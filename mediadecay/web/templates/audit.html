@@ -63,9 +63,24 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   </form>
 {% endmacro %}
 
+{% macro rec_mark(c, action) %}{% if c.recommended == action %} <span style="color:#8fd18f;font-size:0.8rem;">(recommended)</span>{% endif %}{% endmacro %}
+
+{% macro transcode_form(parts, label="Transcode", accent=False) %}
+  <form method="post" action="{{ url_for('audit_transcode') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for p in parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+    <button class="btn btn-sm{% if accent %} btn-accent{% endif %}" title="Tone-map to 1080p SDR, which every player can show; the file name stays the same"
+      onclick="return confirm('Transcode {{ parts | length }} file(s) to 1080p SDR? One file a night, in the background, at the lowest priority: about 11 hours for a film. HDR is lost; the original is held.')">{{ label }}</button>
+  </form>
+{% endmacro %}
+
 {% macro release_actions(e) %}
-  {% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}
   {% set f = e.files[0] %}
+  {% for a in e.actions %}
+  {% if a == "fix" and e.app %}<a class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}"{% if "transcode" in e.actions %} title="Find a release players can play (HDR10 or SDR) and replace the file"{% endif %}>Fix…</a>{{ rec_mark(e, "fix") }}
+  {% elif a == "transcode" %}{{ transcode_form(e.files | selectattr("playback") | map(attribute="part_id") | list, accent=loop.first) }}{{ rec_mark(e, "transcode") }}
+  {% endif %}
+  {% endfor %}
   {% if "redownload" in e.actions %}
   <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -112,7 +127,8 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   <span style="font-size:0.9rem;color:#aaa;">({{ board.decisions | sum(attribute="cards", start=[]) | length }})</span></h2>
 <p style="color:#aaa;max-width:60rem;font-size:0.9rem;">Findings nothing is being done about yet. <strong>Fix…</strong> shows every
 change before it is made (block the group for that title, blocklist the release, replace the file). Ignore leaves a file as it
-is until it or its rule changes.</p>
+is until it or its rule changes. Where there is more than one remedy, the recommended one comes first. Once you act, the item
+moves down (below) until the audit has looked at it again.</p>
 {% if board.decisions %}
 <table>
   <tr><th>Title</th><th>Problem</th><th>Files</th><th>What you can do</th></tr>
@@ -156,6 +172,10 @@ next try.</p>
     <td>{{ g.cards | length }}</td>
     <td style="font-size:0.85rem;">{% set texts = g.cards | map(attribute="progress") | unique | list %}{{ texts[0] }}{% if texts | length > 1 %} <span style="color:#aaa;">(and {{ texts | length - 1 }} other state{{ "s" if texts | length > 2 }})</span>{% endif %}</td>
     <td style="white-space:nowrap;">
+      {% set ns = namespace(parts=[], rec=False) %}
+      {% for c in g.cards %}{% if "transcode" in (c.actions or []) %}{% set ns.parts = ns.parts + [c.part_id] %}{% endif %}{% if c.recommended == "transcode" %}{% set ns.rec = True %}{% endif %}{% endfor %}
+      {% set tparts, trec = ns.parts, ns.rec %}
+      {% if tparts %}{{ transcode_form(tparts, "Transcode instead" if tparts | length == 1 else "Transcode all " ~ tparts | length ~ " instead", accent=trec) }}{% if trec %} <span style="color:#8fd18f;font-size:0.8rem;">(recommended: no playable release found)</span>{% endif %}{% endif %}
       {% if fix_ids %}
       <form method="post" action="{{ url_for('audit_fixes_now') }}" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

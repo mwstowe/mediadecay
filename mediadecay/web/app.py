@@ -793,12 +793,25 @@ def create_app() -> Flask:
         finally:
             db.close()
 
-    def _audit_again(part_ids):
-        """The next audit looks at these files again (whatever else is kept)."""
+    def _audit_again(part_ids, what=None, delay=0):
+        """Look at these files again: they show in progress (`what`) until the audit has,
+        which starts now in the background (or, while maintenance runs, the next run)."""
+        from mediadecay import audit as audit_mod
         from mediadecay.models import AuditFile
         with session_scope() as s:
             for rec in s.query(AuditFile).filter(AuditFile.part_id.in_(list(part_ids))):
                 rec.rule_updated_at = None
+        if what:
+            audit_mod.set_pending(part_ids, what)
+
+        def run():
+            import time
+            time.sleep(delay)  # Plex re-reads a changed file in the background first
+            try:
+                audit_mod.audit_parts(part_ids)
+            except Exception as e:
+                log.warning(f"Auditing {len(part_ids)} file(s) again: {e}")
+        threading.Thread(target=run, daemon=True).start()
 
     def _set_audio_language(part_ids, code):
         """Write `code` as the language of each file's untagged audio tracks."""
@@ -830,8 +843,8 @@ def create_app() -> Flask:
                         pass
             except Exception as e:
                 log.warning(f"Setting the audio language of {row.title}: {e}")
-        _audit_again(part_ids)
         log.info(f"Audio language {code} written into {done} file(s)")
+        _audit_again(part_ids, delay=120)
 
     @app.route("/audit/files/audio-language", methods=["POST"])
     @login_required
@@ -843,10 +856,12 @@ def create_app() -> Flask:
         if code not in LANGUAGES or not parts:
             flash("Choose a language from the list.", "error")
             return redirect(url_for("audit_page") + "#decisions")
+        from mediadecay import audit as audit_mod
+        audit_mod.set_pending(parts, f"you set the audio to {LANGUAGES[code]}; writing it into the file")
         threading.Thread(target=_set_audio_language, args=(parts, code), daemon=True).start()
         flash(f"Writing {LANGUAGES[code]} into the untagged audio of {len(parts)} file(s); "
-              "Plex re-reads each, and the next audit sets their tracks.", "info")
-        return redirect(url_for("audit_page") + "#decisions")
+              "Plex re-reads each, and the files are audited again a couple of minutes later.", "info")
+        return redirect(url_for("audit_page") + "#in-progress")
 
     @app.route("/audit/files/original-language", methods=["POST"])
     @login_required
@@ -869,10 +884,10 @@ def create_app() -> Flask:
                     titles.add(key)
             except Exception as e:
                 log.warning(f"Setting the original language of {row.title}: {e}")
-        _audit_again(parts)
+        _audit_again(parts, f"you set the original language to {LANGUAGES[code]}; auditing again")
         flash(f"Original language set to {LANGUAGES[code]} for {len(titles)} title(s); "
-              "the next audit uses it.", "info")
-        return redirect(url_for("audit_page") + "#decisions")
+              "auditing their files again now.", "info")
+        return redirect(url_for("audit_page") + "#in-progress")
 
     @app.route("/audit/files/<part_id>/subtitles", methods=["POST"])
     @login_required
@@ -898,10 +913,31 @@ def create_app() -> Flask:
         except Exception as e:
             found = False
             log.warning(f"Subtitle search for {row.title}: {e}")
-        _audit_again([part_id])
+        if found:
+            _audit_again([part_id], "subtitles added; auditing again")
         flash(f"{row.title}: " + ("subtitles found and added." if found else "Plex found no suitable subtitles."),
               "info" if found else "error")
         return redirect(url_for("audit_page") + "#decisions")
+
+    @app.route("/audit/files/transcode", methods=["POST"])
+    @login_required
+    def audit_transcode():
+        """Transcode these files (Dolby Vision profile 5) without waiting for a replacement."""
+        from mediadecay import audit as audit_mod
+        from mediadecay import transcode
+        parts = [r.part_id for r in _audit_rows(request.form.getlist("part"))
+                 if '"dovi"' in (r.playback or "")]
+        if not parts:
+            flash("None of those files needs transcoding.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        if not transcode.available():
+            flash("ffmpeg can't tone-map Dolby Vision here (it needs libplacebo and Vulkan).", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        audit_mod.set_pending(parts, "transcode to 1080p SDR requested; one file a night, in the background "
+                              "(about 11 hours for a film)", kind="transcode")
+        started = transcode.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
+        flash(f"Transcoding {len(parts)} file(s)" + (": started now." if started else " at the next run."), "info")
+        return redirect(url_for("audit_page") + "#in-progress")
 
     @app.route("/audit/fixes/now", methods=["POST"])
     @login_required

@@ -227,6 +227,9 @@ class AuditFile(Base):
     pgs_done: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What players can't play (audit.playback_signals): {} or {"dovi": profile, ...}.
     playback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Something you did on the Audit page that the audit hasn't caught up with yet:
+    # {"what": text, "kind": "check" | "transcode", "at": iso time} (audit.set_pending).
+    pending: Mapped[str | None] = mapped_column(Text, nullable=True)
     # A disc image (.iso) in the library: its candidate titles ([{"id", "label"}]) when the
     # audit can't tell which is the film, and the title chosen on the Audit page.
     disc_candidates: Mapped[str | None] = mapped_column(Text, nullable=True)

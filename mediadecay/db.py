@@ -185,6 +185,7 @@ def _migrate():
         _add_col("audit_rules", "transcode_unplayable", "VARCHAR", "'never'")
         _add_col("audit_files", "pgs_done", "TEXT", "NULL")
         _add_col("audit_files", "playback", "TEXT", "NULL")
+        _add_col("audit_files", "pending", "TEXT", "NULL")
         _add_col("release_fixes", "needs", "VARCHAR", "NULL")
         _add_col("audit_files", "integrity", "TEXT", "NULL")
         _add_col("audit_files", "audio_checked", "BOOLEAN", "0")

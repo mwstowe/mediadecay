@@ -4,15 +4,22 @@ been fixed.
 - Decisions: findings nothing is being done about yet. Each comes with the actions
   that fit it (Fix…, set the language, search for subtitles, delete, ignore).
 - In progress: a fix is under way (a replacement grabbed and waiting for import, a
-  search running, nothing found yet and a retry due). Act on it only if it doesn't
-  work out; "Try now" is there for impatience.
+  search running, nothing found yet and a retry due), or you acted on it on this page
+  (set a language, asked for a transcode) and the audit hasn't looked again yet. Act on
+  it only if it doesn't work out; "Try now" is there for impatience.
+
+Where a finding has more than one remedy, the actions are listed best first: the
+first is the recommended one.
 - Fixed: what was fixed in the last FIXED_DAYS days. A file replaced since its last
   audit shows here (not as a decision) until the next audit checks the new file.
 """
+import json
 from datetime import datetime, timedelta, timezone
 
 FIXED_DAYS = 14
 ACTIVE = ("queued", "waiting", "grabbed", "searching")
+PENDING_DAYS = 3  # an action on this page the audit never got back to: a decision again
+NOT_REMEDIES = ("ignore",)
 
 
 def _now():
@@ -33,11 +40,53 @@ def progress_text(fix) -> str:
     return fix.note or fix.state
 
 
+def pending(value, now=None) -> dict | None:
+    """What you did on the Audit page that the audit hasn't followed up yet
+    (AuditFile.pending: {"what", "kind", "at"}), or None. A check older than
+    PENDING_DAYS is dropped (the audit should have looked by then); a transcode waits
+    its turn however long that takes."""
+    try:
+        data = json.loads(value) if value else None
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or not data.get("what"):
+        return None
+    if data.get("kind") != "transcode":
+        try:
+            at = datetime.fromisoformat(data.get("at") or "")
+        except ValueError:
+            at = None
+        if at is None or (now or _now()) - at > timedelta(days=PENDING_DAYS):
+            return None
+    return data
+
+
 def _release_actions(file_item) -> list[str]:
+    """The actions for a release finding, recommended first.
+
+    Dolby Vision profile 5: a replacement release (Fix…) keeps the picture as it was
+    made; a transcode always works but takes hours and loses HDR. A replacement first,
+    unless one was tried already and had the same problem."""
+    fix = file_item.get("fix")
+    if file_item.get("playback"):
+        tried = fix is not None and fix.state == "done"
+        return (["transcode", "fix"] if tried else ["fix", "transcode"]) + ["ignore"]
     acts = ["fix"]
     if file_item.get("status") == "broken" and file_item.get("source_app"):
         acts += ["redownload", "discard"]
     return acts + ["ignore"]
+
+
+def _progress_actions(file_item) -> list[str]:
+    """What can still be done while a fix runs: Dolby Vision files can be transcoded
+    instead (recommended once the search came back empty)."""
+    return ["transcode"] if file_item.get("playback") else []
+
+
+def recommended(actions) -> str | None:
+    """The recommended action when there is a choice of remedies (else None)."""
+    remedies = [a for a in actions if a not in NOT_REMEDIES]
+    return remedies[0] if len(remedies) > 1 else None
 
 
 _FILE_ACTIONS = {
@@ -77,7 +126,10 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
         for f in e["files"]:
             seen.add(f["part_id"])
             fix = f.get("fix")
-            if fix is not None and fix.state in ACTIVE:
+            f["acted"] = pending(f.get("pending"), now)
+            if f["acted"] is not None:
+                parts["progress"].append(f)
+            elif fix is not None and fix.state in ACTIVE:
                 parts["progress"].append(f)
             elif fix is not None and fix.state == "done" and f.get("audited_at") \
                     and fix.updated_at and fix.updated_at >= f["audited_at"]:
@@ -88,14 +140,23 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
             redo = f.get("fix") is not None and f["fix"].state == "done"
             f["why_again"] = "replaced before, and the new file has the same problem" if redo else None
         if parts["decide"]:
+            actions = _release_actions(parts["decide"][0])
             decisions.append({**e, "kind": "release", "files": parts["decide"],
                               "problem": parts["decide"][0]["signals"],
-                              "actions": _release_actions(parts["decide"][0])})
+                              "actions": actions, "recommended": recommended(actions)})
         for f in parts["progress"]:
+            fix, acted = f.get("fix"), f["acted"]
+            active = fix if fix is not None and fix.state in ACTIVE else None
+            if acted is not None:
+                text, actions = acted["what"], []
+            else:
+                text, actions = progress_text(fix), _progress_actions(f)
             in_progress.append({"kind": "release", "title": e["title"], "file": f["title"],
                                 "part_id": f["part_id"], "app": e["app"], "group": e["group"],
-                                "problem": f["signals"], "fix": f["fix"],
-                                "progress": progress_text(f["fix"]), "entry": e})
+                                "problem": f["signals"], "fix": active, "progress": text,
+                                "actions": actions, "entry": e,
+                                "recommended": "transcode" if actions and fix is not None
+                                and fix.state == "waiting" else None})
         for f in parts["fixed"]:
             fixed.append({"title": f["title"], "part_id": f["part_id"], "problem": f["signals"],
                           "done": f["fix"].note or "replaced", "when": f["fix"].updated_at,
@@ -105,6 +166,12 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
         if part_id in seen or ignores.status_key(row.status) in ignored.get(part_id, set()):
             continue
         fix = fixes_by_part.get(part_id)
+        acted = pending(getattr(row, "pending", None), now)
+        if acted is not None:
+            in_progress.append({"kind": "file", "title": row.title, "file": row.title, "part_id": part_id,
+                                "app": row.source_app, "problem": row.status, "note": row.note,
+                                "fix": None, "progress": acted["what"], "row": row, "actions": []})
+            continue
         if fix is not None and fix.state in ACTIVE:
             in_progress.append({"kind": "file", "title": row.title, "file": row.title, "part_id": part_id,
                                 "app": row.source_app, "problem": row.status, "note": row.note,

@@ -212,7 +212,9 @@ library's.
   attachments are copied, the file keeps its name (so Sonarr and Radarr don't fetch the
   same release again), the result is verified, the original is held, and the app and
   Plex rescan. It is slow on a CPU, about 11 hours for a 2-hour 4K film, so one file a
-  night, started after the nightly run, at the lowest CPU and disk priority.
+  night, started after the nightly run, at the lowest CPU and disk priority. If you
+  already know there is no other release, **Transcode** on the Audit page asks for it
+  whatever the rule says (the next file transcoded, started at once if none is running).
 - **Fixes them** (Fix… on the Audit page, after a page listing every change; or
   automatically, per rule): blocks the group for that title only (a tag-limited
   release profile in Sonarr/Radarr, the show's own ignored words in Medusa),
@@ -234,6 +236,19 @@ library's.
   Ignored findings aren't listed, emailed or fixed automatically. An ignore ends when
   the file is replaced or its audit rule changes, and a finding the file didn't have
   then still shows. The Ignored list on the Audit page undoes one.
+- **Offers each remedy, best first**: where a finding can be fixed more than one way,
+  the Audit page lists the recommended action first. Dolby Vision profile 5: Fix… (a
+  playable release keeps HDR), then Transcode; Transcode first once a replacement had
+  the same problem, and "Transcode instead" while a fix has found nothing yet.
+- **Moves what you acted on to In progress**: after you set a language or ask for a
+  transcode, the file waits under In progress until the audit has looked at it again
+  (started right away, a couple of minutes later for a file Plex has to re-read) or
+  the transcode has run. A check the audit never got back to returns to Decisions
+  after 3 days.
+- **Forgets files that left Plex**: the results of a file Plex no longer lists
+  (replaced or deleted) are dropped at the next audit, so no action is offered on it.
+  Nothing is dropped if a library couldn't be listed, or if more than a tenth of the
+  audited files (and over 50) seem gone at once.
 - **Renames "TBA" files**: an episode file still named with a placeholder title is
   renamed by Sonarr (that file) or Medusa (the show's files) once the app knows the
   real title.
@@ -656,7 +671,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.20.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.21.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.
@@ -772,7 +787,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
 | Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete removal rules with triggers |
-| Audit | Audit rules; then **Decisions to make** (findings nothing is being done about, each with the actions that fit: Fix…, set the audio or original language, search for subtitles now, choose a disc's title, delete or re-download a broken file, Ignore), **In progress** (fixes under way and checks the audit is still on, with Try now) and **Fixed** (the last 14 days; a replaced file stays here until the next audit checks it); blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
+| Audit | Audit rules; then **Decisions to make** (findings nothing is being done about, each with the actions that fit, recommended first: Fix…, Transcode, set the audio or original language, search for subtitles now, choose a disc's title, delete or re-download a broken file, Ignore), **In progress** (fixes under way, what you acted on until the audit looks again, and checks the audit is still on, with Try now and Transcode instead) and **Fixed** (the last 14 days; a replaced file stays here until the next audit checks it); blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |

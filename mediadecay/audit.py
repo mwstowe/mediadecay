@@ -500,6 +500,7 @@ class AuditReport:
     auto_fixes: list = field(default_factory=list)       # (title, group or file, files), this run
     subtitles_added: list = field(default_factory=list)  # titles
     searches: int = 0
+    gone: int = 0                                        # results dropped: files left Plex
     line_reads: int = 0
     detections: int = 0
     tag_checks: int = 0
@@ -530,7 +531,7 @@ def _snapshot(row) -> SimpleNamespace:
     return SimpleNamespace(**{c.name: getattr(row, c.name) for c in row.__table__.columns})
 
 
-def _covered_videos(rules, report, typical=None):
+def _covered_videos(rules, report, typical=None, walk=None):
     """(video, rule, title) for every movie and episode an enabled rule covers.
 
     A show or movie rule beats the library rule. Listing gives each file's part id
@@ -538,6 +539,8 @@ def _covered_videos(rules, report, typical=None):
     that need auditing.
     """
     lib_rules = {r.plex_library: r for r in rules if r.scope == "library" and r.plex_library}
+    walk = walk if walk is not None else {}
+    walk["failed"] = False
     item_rules = {str(r.plex_rating_key): r for r in rules
                   if r.scope in ("show", "movie") and r.plex_rating_key}
     seen = set()
@@ -557,16 +560,21 @@ def _covered_videos(rules, report, typical=None):
             yield item, rule, item.title, item
 
     if lib_rules:
+        found = set()
         for name, kind in plex.get_libraries():
             if kind not in ("show", "movie") or name not in lib_rules:
                 continue
+            found.add(name)
             for item in plex.get_library_items(name):
                 key = str(item.ratingKey)
                 seen.add(key)
                 try:
                     yield from videos(item, item_rules.get(key, lib_rules[name]))
                 except Exception as e:
+                    walk["failed"] = True
                     report.errors.append(f"{item.title}: {e}")
+        if found != set(lib_rules):
+            walk["failed"] = True  # a library missing: its files can't be told gone
     if item_rules:
         server = plex._server()
         for key, rule in item_rules.items():
@@ -579,6 +587,7 @@ def _covered_videos(rules, report, typical=None):
             try:
                 yield from videos(item, rule)
             except Exception as e:
+                walk["failed"] = True
                 report.errors.append(f"{rule.media_title or key}: {e}")
 
 
@@ -947,6 +956,13 @@ def _load_heard(value) -> tuple[dict, list]:
     if isinstance(data, dict) and "tracks" in data:
         return dict(data.get("tracks") or {}), list(data.get("written") or [])
     return dict(data), []
+
+
+def _pending_kind(row) -> str | None:
+    try:
+        return (json.loads(getattr(row, "pending", None) or "null") or {}).get("kind")
+    except (ValueError, AttributeError):
+        return None
 
 
 def _stale_credits(row) -> bool:
@@ -1320,6 +1336,8 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         rec.audio_checked = audio_checked
         rec.picture_text = picture_text
         rec.pgs_done = pgs_done
+        if _pending_kind(rec) != "transcode":
+            rec.pending = None  # looked at again: whatever was done shows in the result
         rec.playback = json.dumps(playback or {}, sort_keys=True)
         if tidied is not None and not dry_run and not tidied.deferred and not tidied.blocked:
             rec.tidied = True
@@ -1507,8 +1525,10 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
         typical = {}
         placeholders = []
         seen = 0
-        for video, rule, title, item in _covered_videos(rules, report, typical):
+        walk, covered = {}, set()
+        for video, rule, title, item in _covered_videos(rules, report, typical, walk):
             seen += 1
+            covered.update(str(p.id) for p in _parts(video))
             progress.detail(f"file {seen}: {title} ({report.audited} audited so far)")
             placeholders += [(title, p.file) for p in _parts(video)
                              if p.file and renames.has_placeholder(p.file)]
@@ -1537,12 +1557,97 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
                 report.renamed, _waiting = renames.rename_placeholders(placeholders, sources, dry_run)
             except Exception as e:
                 report.errors.append(f"Renaming TBA titles: {e}")
+        if not walk.get("failed") and not dry_run:
+            report.gone = forget_gone(files, covered, {r.id for r in rules})
     except Exception as e:
         report.errors.append(f"Audit stopped: {e}")
 
     with readonly_session() as s:
         report.open_problems = s.query(AuditFile).filter(AuditFile.status.in_(ATTENTION)).count()
     return report
+
+
+GONE_LIMIT = 0.10  # more than this share of the kept files gone at once: suspect Plex
+
+
+def forget_gone(files, covered, rule_ids) -> int:
+    """Drop the results of files Plex no longer has (replaced, deleted), so the Audit
+    page doesn't offer actions on them. Only files of enabled rules (a disabled rule's
+    results are kept for when it is enabled again), and nothing when an implausible
+    share would go (a library half-listed)."""
+    gone = [p for p, row in files.items() if row.rule_id in rule_ids and p not in covered]
+    if not gone:
+        return 0
+    if len(gone) > max(50, GONE_LIMIT * len(files)):
+        log.warning(f"Audit: {len(gone)} of {len(files)} audited files seem gone from Plex; "
+                    "kept, in case Plex listed too little")
+        return 0
+    with session_scope() as s:
+        for i in range(0, len(gone), 500):
+            chunk = gone[i:i + 500]
+            s.query(AuditSelection).filter(AuditSelection.part_id.in_(chunk)).delete(synchronize_session=False)
+            s.query(AuditFile).filter(AuditFile.part_id.in_(chunk)).delete(synchronize_session=False)
+    log.info(f"Audit: forgot {len(gone)} file(s) no longer in Plex")
+    return len(gone)
+
+
+def audit_parts(part_ids) -> "AuditReport":
+    """Audit these files now, as the nightly run would (the Audit page runs this after you
+    set a language, search for subtitles or convert picture subtitles, so the result shows
+    at once). Nothing happens while maintenance runs; the nightly run gets to them then."""
+    from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
+    report = AuditReport()
+    if not acquire_maintenance_lock("Audit (a few files)"):
+        report.errors.append("maintenance is running; the nightly run audits them")
+        return report
+    try:
+        with readonly_session() as s:
+            rows = {r.part_id: _snapshot(r) for r in s.query(AuditFile).filter(
+                AuditFile.part_id.in_([str(p) for p in part_ids]))}
+            rules = {r.id: _snapshot(r) for r in s.query(AuditRule).filter(AuditRule.enabled == True)}  # noqa: E712
+            selections = {(r.part_id, r.username): _snapshot(r) for r in s.query(AuditSelection).filter(
+                AuditSelection.part_id.in_(list(rows)))}
+        try:
+            users, report.users_without_token = plex.account_user_tokens()
+        except Exception as e:
+            users = {}
+            report.errors.append(f"Could not get the Plex users' tokens: {e}")
+        originals, sources = OriginalLanguages(report.errors), Sources(report.errors)
+        server = plex._server()
+        now = _utcnow_naive()
+        for part_id, row in rows.items():
+            rule = rules.get(row.rule_id)
+            if rule is None:
+                continue
+            try:
+                video = server.fetchItem(int(row.rating_key))
+                video.reload()
+                part = _find_part(video, part_id)
+                if part is None:
+                    continue
+                if getattr(video, "type", "") == "episode":
+                    item = server.fetchItem(int(video.grandparentRatingKey))
+                    title = f"{video.grandparentTitle} - S{(video.parentIndex or 0):02d}E{(video.index or 0):02d}"
+                else:
+                    item, title = video, video.title
+                original = originals.lookup(item)[0] if uses_original(rule) else None
+                _audit_part(video, part, rule, title, row, selections, users, now, False, report,
+                            original, sources, None)
+            except Exception as e:
+                log.warning(f"Audit: {row.title}: {e}")
+                report.errors.append(f"{row.title}: {e}")
+    finally:
+        release_maintenance_lock()
+    return report
+
+
+def set_pending(part_ids, what, kind="check"):
+    """Mark files as acted on, so the Audit page shows them in progress until the audit
+    has looked again ("check"), or until the transcode ran ("transcode")."""
+    stamp = _utcnow_naive().isoformat(timespec="seconds")
+    with session_scope() as s:
+        for rec in s.query(AuditFile).filter(AuditFile.part_id.in_([str(p) for p in part_ids])):
+            rec.pending = json.dumps({"what": what, "kind": kind, "at": stamp})
 
 
 STATUS_LABELS = {
@@ -1596,6 +1701,8 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
     if report.tidied:
         lines.append(f"Files {verb}fixed ({len(report.tidied)}):")
         lines += _capped(report.tidied, lambda t: f"{t[0]}: {t[1]}", bullet)
+    if report.gone:
+        lines.append(f"Results forgotten for {report.gone} file(s) no longer in Plex")
     if report.pgs_converted:
         lines.append(f"Picture subtitles {'to copy' if report.dry_run else 'copied'} to text ({len(report.pgs_converted)}):")
         lines += _capped(report.pgs_converted, lambda t: f"{t[0]}: {t[1]}", bullet)
