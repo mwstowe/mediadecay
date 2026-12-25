@@ -33,35 +33,170 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
 <p>No audit rules yet.</p>
 {% endif %}
 
-<h2 id="releases" style="margin-top:2rem;">Wrong releases</h2>
-<p style="color:#aaa;max-width:60rem;font-size:0.9rem;">Files the audit can't fix by choosing tracks: made for another market
-(audio or forced subtitles in a language that isn't a choice, the original, or the subtitle language) or with the wrong audio.
-<strong>Fix</strong> shows what would change before anything does: block the group for that title only, make sure the exact
-release is never fetched again, and replace the file.</p>
-{% if wrong %}
+{% macro langselect() %}<select name="language" required>
+  <option value="">(choose)</option>
+  {% for code, name in languages %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+</select>{% endmacro %}
+
+{% macro problem_text(p) %}{{ labels.get(p, p) }}{% endmacro %}
+
+{% macro file_actions(c) %}
+  {% set row = c.row %}
+  {% if "search_subtitles" in c.actions %}
+  <form method="post" action="{{ url_for('audit_search_subtitles', part_id=c.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm btn-accent">Search subtitles now</button>
+  </form>{% endif %}
+  {% if "disc_title" in c.actions and row.disc_candidates %}
+  <form method="post" action="{{ url_for('audit_disc_title', part_id=c.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <select name="title">
+      {% for t in row.disc_candidates | fromjson %}<option value="{{ t.id }}" {% if row.disc_choice == t.id %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-sm btn-accent">Extract this one</button>
+  </form>{% endif %}
+  <form method="post" action="{{ url_for('audit_file_ignore', part_id=c.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm" name="what" value="issue" title="Don't report this for this file again, until it or its rule changes">Ignore</button>
+    <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
+      onclick="return confirm('Ignore everything the audit finds about {{ c.title | e }} now? A new finding, a replaced file or a changed rule shows again.')">Ignore all</button>
+  </form>
+{% endmacro %}
+
+{% macro release_actions(e) %}
+  {% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}
+  {% set f = e.files[0] %}
+  {% if "redownload" in e.actions %}
+  <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm" title="Delete this file and download it again now; nothing is blocked"
+      onclick="return confirm('Delete {{ f.title | e }} and download it again? Nothing is blocked or blocklisted.')">Delete &amp; re-download</button>
+  </form>
+  <form method="post" action="{{ url_for('audit_file_discard', part_id=f.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-danger btn-sm" onclick="return confirm('Delete {{ f.title | e }}? The app won\'t fetch it again.')">Delete file</button>
+  </form>{% endif %}
+  <form method="post" action="{{ url_for('audit_release_ignore') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for x in e.files %}<input type="hidden" name="part" value="{{ x.part_id }}">{% endfor %}
+    <button class="btn btn-sm" onclick="return confirm('Ignore this for {{ e.files | length }} file(s)? A new finding, a replaced file or a changed rule shows again.')">Ignore</button>
+  </form>
+  {% if e.files | length == 1 %}
+  <form method="post" action="{{ url_for('audit_file_ignore', part_id=f.part_id) }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
+      onclick="return confirm('Ignore everything the audit finds about {{ f.title | e }} now?')">Ignore all</button>
+  </form>{% endif %}
+{% endmacro %}
+
+{% macro group_language_forms(g) %}
+  {% set parts = g.cards | map(attribute="part_id") | list %}
+  {% if g.problem == "untagged" %}
+  <form method="post" action="{{ url_for('audit_audio_language') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for p in parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+    Audio is in {{ langselect() }}
+    <button class="btn btn-sm btn-accent" onclick="return confirm('Write this language into the untagged audio of {{ parts | length }} file(s)?')">Set{% if parts | length > 1 %} for all {{ parts | length }}{% endif %}</button>
+  </form>
+  {% elif g.problem == "original_unknown" %}
+  <form method="post" action="{{ url_for('audit_original_language') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for p in parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+    Original language is {{ langselect() }}
+    <button class="btn btn-sm btn-accent">Set</button>
+  </form>
+  {% endif %}
+{% endmacro %}
+
+<h2 id="decisions" style="margin-top:2rem;">Decisions to make
+  <span style="font-size:0.9rem;color:#aaa;">({{ board.decisions | sum(attribute="cards", start=[]) | length }})</span></h2>
+<p style="color:#aaa;max-width:60rem;font-size:0.9rem;">Findings nothing is being done about yet. <strong>Fix…</strong> shows every
+change before it is made (block the group for that title, blocklist the release, replace the file). Ignore leaves a file as it
+is until it or its rule changes.</p>
+{% if board.decisions %}
 <table>
-  <tr><th>Title</th><th>App</th><th>Group</th><th>Files</th><th>Why</th><th>Fix</th><th></th></tr>
-  {% for e in wrong %}
+  <tr><th>Title</th><th>Problem</th><th>Files</th><th>What you can do</th></tr>
+  {% for g in board.decisions %}
   <tr>
-    <td>{{ e.title }}{% if not e.group %}<br><span style="font-size:0.8rem;color:#aaa;">{{ e.files[0].title }}</span>{% endif %}</td>
-    <td>{{ e.app or "not managed" }}</td>
-    <td>{{ e.group or "—" }}{% if e.block %} <span style="color:#7c7;">(blocked)</span>{% endif %}</td>
-    <td>{{ e.files | length }}</td>
-    <td style="font-size:0.85rem;">{{ e.files[0].signals }}{% if e.files[0].markers %} · name: {{ e.files[0].markers | join(", ") }}{% endif %}{% if e.files[0].app_languages %} · {{ e.app }}: {{ e.files[0].app_languages }}{% endif %}</td>
-    <td style="font-size:0.85rem;">{% set states = e.files | selectattr("fix_state") | map(attribute="fix_state") | list %}{% if states %}{% for s in states | unique %}{{ s }}: {{ states | select("equalto", s) | list | length }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
-    <td style="white-space:nowrap;">{% if e.app %}<a class="btn btn-sm btn-accent" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}">Fix…</a>{% endif %}
-      <form method="post" action="{{ url_for('audit_release_ignore') }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        {% for f in e.files %}<input type="hidden" name="part" value="{{ f.part_id }}">{% endfor %}
-        <button class="btn btn-sm" title="Leave {{ 'this file' if e.files | length == 1 else 'these files' }} as they are: not listed, not fixed, until a file or its rule changes"
-          onclick="return confirm('Ignore this for {{ e.files | length }} file(s)? A new finding, a replaced file or a changed rule shows again.')">Ignore</button>
-      </form></td>
+    <td><strong>{{ g.show }}</strong></td>
+    <td style="font-size:0.85rem;">{% if g.kind == "release" %}{{ g.problem }}{% else %}{{ problem_text(g.problem) }}{% if g.cards[0].note %}<br><span style="color:#aaa;">{{ g.cards[0].note }}</span>{% endif %}{% endif %}</td>
+    <td>{{ g.cards | sum(attribute="files", start=[]) | length if g.kind == "release" else g.cards | length }}</td>
+    <td>{{ group_language_forms(g) }}</td>
   </tr>
+  <tr><td colspan="4" style="padding-top:0;">
+    <details {% if (g.cards | length) == 1 %}open{% endif %}><summary style="font-size:0.85rem;color:#aaa;cursor:pointer;">{{ g.cards | length }} item(s)</summary>
+    <table style="margin:0.3rem 0 0.6rem;">
+      {% for c in g.cards %}
+      <tr>
+        <td style="font-size:0.85rem;">{% if c.kind == "release" %}{% for f in c.files %}{{ f.title }}{% if f.note and f.status in ("wrong_audio", "broken") %}<br><span style="color:#aaa;">{{ f.note }}</span>{% endif %}{% if f.release_name %}<br><span style="color:#aaa;">{{ f.release_name }}{% if f.markers %} · name: {{ f.markers | join(", ") }}{% endif %}{% if f.app_languages %} · {{ c.app }}: {{ f.app_languages }}{% endif %}</span>{% endif %}{% if f.why_again %}<br><span style="color:#f6c270;">{{ f.why_again }}</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if c.group %}<br><span style="color:#aaa;">group {{ c.group }}{% if c.block %} (blocked){% endif %}</span>{% endif %}{% else %}{{ c.title }}{% endif %}</td>
+        <td style="white-space:nowrap;">{% if c.kind == "release" %}{{ release_actions(c) }}{% else %}{{ file_actions(c) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table></details>
+  </td></tr>
   {% endfor %}
 </table>
 {% else %}
-<p>No wrong releases found.</p>
+<p>Nothing to decide.</p>
 {% endif %}
+
+<h2 id="in-progress" style="margin-top:2rem;">In progress
+  <span style="font-size:0.9rem;color:#aaa;">({{ board.in_progress | sum(attribute="cards", start=[]) | length }})</span></h2>
+<p style="color:#aaa;max-width:60rem;font-size:0.9rem;">A fix is under way, or the audit is still on it. Nothing is needed from
+you unless it doesn't work out; then it comes back under Decisions. <strong>Try now</strong> runs a fix without waiting for its
+next try.</p>
+{% if board.in_progress %}
+<table>
+  <tr><th>Title</th><th>Problem</th><th>Files</th><th>Where it stands</th><th></th></tr>
+  {% for g in board.in_progress %}
+  {% set fix_ids = g.cards | selectattr("fix") | map(attribute="fix") | map(attribute="id") | list %}
+  <tr>
+    <td><strong>{{ g.show }}</strong></td>
+    <td style="font-size:0.85rem;">{% if g.kind == "release" %}{{ g.problem }}{% else %}{{ problem_text(g.problem) }}{% endif %}</td>
+    <td>{{ g.cards | length }}</td>
+    <td style="font-size:0.85rem;">{% set texts = g.cards | map(attribute="progress") | unique | list %}{{ texts[0] }}{% if texts | length > 1 %} <span style="color:#aaa;">(and {{ texts | length - 1 }} other state{{ "s" if texts | length > 2 }})</span>{% endif %}</td>
+    <td style="white-space:nowrap;">
+      {% if fix_ids %}
+      <form method="post" action="{{ url_for('audit_fixes_now') }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% for i in fix_ids %}<input type="hidden" name="fix" value="{{ i }}">{% endfor %}
+        <button class="btn btn-sm" title="Look for a replacement again now">Try now</button>
+      </form>{% endif %}
+      {{ group_language_forms(g) }}
+    </td>
+  </tr>
+  {% if g.cards | length > 1 %}
+  <tr><td colspan="5" style="padding-top:0;"><details><summary style="font-size:0.85rem;color:#aaa;cursor:pointer;">{{ g.cards | length }} item(s)</summary>
+    <ul style="font-size:0.85rem;margin:0.3rem 0 0.6rem;">{% for c in g.cards[:50] %}<li>{{ c.file }}: <span style="color:#aaa;">{{ c.progress }}</span></li>{% endfor %}{% if g.cards | length > 50 %}<li style="color:#aaa;">and {{ g.cards | length - 50 }} more</li>{% endif %}</ul>
+  </details></td></tr>
+  {% endif %}
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing in progress.</p>
+{% endif %}
+
+<h2 id="fixed" style="margin-top:2rem;">Fixed <span style="font-size:0.9rem;color:#aaa;">(last 14 days: {{ board.fixed | length }})</span></h2>
+{% if board.fixed %}
+<details><summary style="cursor:pointer;color:#aaa;">Show what was fixed</summary>
+<table>
+  <tr><th>File</th><th>What was wrong</th><th>What was done</th><th>When</th></tr>
+  {% for c in board.fixed %}
+  <tr>
+    <td style="font-size:0.85rem;">{{ c.title }}{% if c.new %}<br><span style="color:#aaa;">now {{ c.new }}</span>{% endif %}</td>
+    <td style="font-size:0.85rem;">{{ c.problem }}</td>
+    <td style="font-size:0.85rem;">{{ c.done }}{% if c.checking %} <span style="color:#f6c270;">(the next audit checks the new file)</span>{% endif %}</td>
+    <td style="font-size:0.85rem;">{{ c.when.strftime('%Y-%m-%d') if c.when else "" }}</td>
+  </tr>
+  {% endfor %}
+</table></details>
+{% else %}
+<p>Nothing fixed in the last 14 days.</p>
+{% endif %}
+
+<p style="font-size:0.85rem;color:#aaa;margin-top:1rem;">Audited files: OK {{ counts.get("ok", 0) }} · subtitles added
+{{ counts.get("subtitles_added", 0) }}</p>
+
 {% if blocks %}
 <h3>Blocked by MediaDecay</h3>
 <table>
@@ -77,59 +212,6 @@ release is never fetched again, and replace the file.</p>
   </tr>
   {% endfor %}
 </table>
-{% endif %}
-
-<h2 style="margin-top:2rem;">Needs attention</h2>
-<p style="font-size:0.9rem;">
-  {% for s in attention %}
-  <a href="{{ url_for('audit_page', status=s, rule=rule_filter) }}" {% if status == s %}style="font-weight:bold;"{% endif %}>{{ labels[s] }}: {{ counts.get(s, 0) }}</a>{% if not loop.last %} · {% endif %}
-  {% endfor %}
-  {% if status or rule_filter %} · <a href="{{ url_for('audit_page') }}">show all</a>{% endif %}
-  <span style="color:#aaa;"> · OK: {{ counts.get("ok", 0) }} · subtitles added: {{ counts.get("subtitles_added", 0) }}</span>
-</p>
-{% if problems %}
-<table>
-  <tr><th class="sortable">Title</th><th class="sortable">Problem</th><th>Details</th><th class="sortable">Checked</th><th></th></tr>
-  {% for f in problems %}
-  <tr>
-    <td>{{ f.title }}</td>
-    <td>{{ labels.get(f.status, f.status) }}</td>
-    <td style="font-size:0.85rem;color:#aaa;">{{ f.note or "" }}</td>
-    <td style="font-size:0.85rem;">{{ f.audited_at.strftime('%Y-%m-%d') if f.audited_at else "" }}</td>
-    <td style="white-space:nowrap;">
-      <form method="post" action="{{ url_for('audit_file_ignore', part_id=f.part_id) }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="status" value="{{ status or '' }}">
-        <button class="btn btn-sm" name="what" value="issue" title="Don't report {{ labels.get(f.status, f.status) }} for this file again, until it or its rule changes">Ignore</button>
-        <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
-          onclick="return confirm('Ignore everything the audit finds about {{ f.title | e }} now? A new finding, a replaced file or a changed rule shows again.')">Ignore all</button>
-      </form>
-      {% if f.status == "broken" and f.source_app %}
-      <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="status" value="{{ status or '' }}">
-        <button class="btn btn-accent btn-sm" title="Delete this file and have {{ f.source_app | capitalize }} download it again now; nothing is blocked"
-          onclick="return confirm('Delete {{ f.title | e }} and download it again? Nothing is blocked or blocklisted; {{ f.source_app | capitalize }} searches right away{{ " (episode set to Wanted)" if f.source_app == "medusa" else "" }}.')">Delete &amp; re-download</button>
-      </form>
-      <form method="post" action="{{ url_for('audit_file_discard', part_id=f.part_id) }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="status" value="{{ status or '' }}">
-        <button class="btn btn-danger btn-sm" title="Delete this file and stop {{ f.source_app | capitalize }} fetching it again"
-          onclick="return confirm('Delete {{ f.title | e }}? The file is removed and {{ f.source_app | capitalize }} won\'t fetch it again (episode {{ 'ignored' if f.source_app == 'medusa' else 'unmonitored' }}). Use Fix… under Wrong releases instead to replace it.')">Delete file</button>
-      </form>{% endif %}
-      {% if f.status == "disc_choice" and f.disc_candidates %}
-      <form method="post" action="{{ url_for('audit_disc_title', part_id=f.part_id) }}" style="display:inline;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <select name="title">
-          {% for c in f.disc_candidates | fromjson %}<option value="{{ c.id }}" {% if f.disc_choice == c.id %}selected{% endif %}>{{ c.label }}</option>{% endfor %}
-        </select>
-        <button class="btn btn-sm">Extract this one</button>
-      </form>{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table>
-{% else %}
-<p>Nothing needs attention.</p>
 {% endif %}
 
 {% if ignores %}

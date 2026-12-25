@@ -656,7 +656,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.19.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.20.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.
@@ -772,7 +772,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Browse | Navigate Plex libraries with thumbnails, watch status, manager info; create or edit removal rules (teal) and audit rules (purple) for a library or title |
 | Browse → Wanted | Items monitored in managers but not yet in Plex — create pending rules for upcoming media |
 | Rules | List/create/edit/delete removal rules with triggers |
-| Audit | Audit rules; wrong releases and files players can't play, with Fix… or Ignore; blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
+| Audit | Audit rules; then **Decisions to make** (findings nothing is being done about, each with the actions that fit: Fix…, set the audio or original language, search for subtitles now, choose a disc's title, delete or re-download a broken file, Ignore), **In progress** (fixes under way and checks the audit is still on, with Try now) and **Fixed** (the last 14 days; a replaced file stays here until the next audit checks it); blocks MediaDecay made, with Unblock; files that need attention, with Ignore, Ignore all, and Delete & re-download or Delete file for broken ones; ignored findings, with Stop ignoring; held originals, with Restore |
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |

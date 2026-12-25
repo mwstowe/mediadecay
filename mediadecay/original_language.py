@@ -159,6 +159,9 @@ class OriginalLanguages:
         return self._done[key]
 
     def _lookup(self, item):
+        manual = manual_language(getattr(item, "ratingKey", None))
+        if manual:
+            return manual, "set by you"
         ids = plex_ids(item)
         paths = [p for p in (getattr(item, "locations", None) or []) if p]
         is_movie = getattr(item, "type", "") == "movie"
@@ -239,3 +242,42 @@ class OriginalLanguages:
             row.language = code
             row.looked_up_at = now
         return code
+
+
+# --- set by hand (the Audit page) ---
+
+def _manual_key(rating_key) -> str:
+    return f"manual:{rating_key}"
+
+
+def manual_language(rating_key) -> str | None:
+    """The original language you set for a Plex movie or show, if any."""
+    if rating_key is None:
+        return None
+    from mediadecay.db import readonly_session
+    from mediadecay.models import OriginalLanguage
+    try:
+        with readonly_session() as s:
+            row = s.query(OriginalLanguage).filter(OriginalLanguage.key == _manual_key(rating_key)).one_or_none()
+            return row.language if row is not None else None
+    except Exception:
+        return None
+
+
+def set_manual(rating_key, code):
+    """Set (or, with no code, clear) the original language of a Plex movie or show by hand;
+    it wins over Radarr, Sonarr, Medusa and TMDB."""
+    from datetime import datetime, timezone
+    from mediadecay.db import session_scope
+    from mediadecay.models import OriginalLanguage
+    with session_scope() as s:
+        row = s.query(OriginalLanguage).filter(OriginalLanguage.key == _manual_key(rating_key)).one_or_none()
+        if not code:
+            if row is not None:
+                s.delete(row)
+            return
+        if row is None:
+            row = OriginalLanguage(key=_manual_key(rating_key))
+            s.add(row)
+        row.language = code
+        row.looked_up_at = datetime.now(timezone.utc).replace(tzinfo=None)

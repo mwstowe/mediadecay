@@ -163,7 +163,7 @@ def apps(db, monkeypatch):
             {"slug": "s08e09", "file": {"location": "/tv/Rick and Morty/8x09.mkv"},
              "release": {"name": "rick.and.morty.s08e09.multi.1080p.web.x264-higgsboson",
                          "group": "higgsboson"}}]},
-        calls=[], tags=[], profiles=[], history=[], releases=[], ignored={})
+        calls=[], tags=[], profiles=[], history=[], releases=[], ignored={}, queue=[])
 
     def call(*a):
         state.calls.append(a)
@@ -203,6 +203,7 @@ def apps(db, monkeypatch):
     monkeypatch.setattr(arr, "delete_file", lambda app, fid: call("delete_file", app, fid))
     monkeypatch.setattr(arr, "grab", lambda app, guid, idx: call("grab", app, guid, idx))
     monkeypatch.setattr(arr, "search_command", lambda app, ids: call("search", app, tuple(ids)))
+    monkeypatch.setattr(arr, "queued_for", lambda app, tid, eps=(): list(state.queue))
 
     def set_words(slug, words):
         state.ignored[slug] = list(words)
@@ -807,3 +808,53 @@ def test_the_fix_for_dolby_vision_needs_a_playable_release(apps, db):
     with db.readonly_session() as s:
         assert s.get(ReleaseFix, fid).needs == "playable"
     assert row.part_id == "1"
+
+
+
+# --- never grabbing twice ---
+
+def test_a_download_already_under_way_is_not_grabbed_again(apps, db):
+    apps.releases = [R("My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", guid="new", idx=3)]
+    apps.queue = [{"title": "My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", "episodeId": 9005, "seriesId": 99}]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert not any(c[0] in ("grab", "delete_file") for c in apps.calls), "the file stays; nothing grabbed"
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "grabbed" and "already downloading" in fix.note
+
+
+def test_a_grab_that_times_out_is_not_retried_or_searched(apps, db, monkeypatch):
+    import requests
+    apps.releases = [R("My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", guid="new", idx=3)]
+
+    def slow(app, guid, idx):
+        apps.calls.append(("grab", app, guid, idx))
+        apps.queue.append({"title": "My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", "episodeId": 9005})
+        raise requests.Timeout("read timed out")
+    monkeypatch.setattr(arr, "grab", slow)
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    assert [c[0] for c in apps.calls].count("grab") == 1
+    assert not any(c[0] == "search" for c in apps.calls), "the app took it: no search on top"
+    with db.readonly_session() as s:
+        assert "slow to answer" in s.get(ReleaseFix, fid).note
+
+
+def test_only_reads_are_retried(monkeypatch):
+    from mediadecay.clients import radarr
+    seen = []
+
+    def fake(method, url, retries=2, **kw):
+        seen.append((method.__name__, retries))
+        return type("R", (), {"status_code": 200, "content": b"", "raise_for_status": lambda self: None})()
+    monkeypatch.setattr(radarr, "_request_with_retry", fake)
+    monkeypatch.setattr(radarr, "_base", lambda: ("http://r", {}))
+    monkeypatch.setattr(arr, "_ok", lambda r: None)
+    arr._call("radarr", "get", "queue")
+    arr._call("radarr", "post", "release", json={})
+    assert seen == [("get", 2), ("post", 0)]

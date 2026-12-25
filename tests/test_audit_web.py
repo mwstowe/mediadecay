@@ -174,11 +174,10 @@ def test_problems_are_listed_and_filterable(db, client):
         s.add(AuditFile(part_id="3", rating_key="3", title="Fine Thing", rule_id=rid, status="ok"))
 
     page = client.get("/audit").get_data(as_text=True)
-    assert "Dubbed Thing" in page and "No Subs Thing" in page and "Fine Thing" not in page
-    assert "audio is eng, wanted jpn" in page
-
-    only = client.get("/audit?status=wrong_audio").get_data(as_text=True)
-    assert "Dubbed Thing" in only and "No Subs Thing" not in only
+    decide = page.split("Decisions to make")[1].split("In progress")[0]
+    assert "Dubbed Thing" in decide and "No Subs Thing" in decide and "Fine Thing" not in page
+    assert "audio is eng, wanted jpn" in decide
+    assert "Search subtitles now" in decide, "an action that fits, not only Ignore"
 
 
 # --- full audit from the Maintenance page ---
@@ -313,7 +312,7 @@ def test_wrong_releases_are_listed(db, client):
 
     page = client.get("/audit").get_data(as_text=True)
 
-    assert "Wrong releases" in page and "ADNSTREAM" in page and "Fix…" in page
+    assert "Decisions to make" in page and "ADNSTREAM" in page and "Fix…" in page
     assert "audio fra; forced subtitles fra" in page and "name: ADN" in page
 
 
@@ -494,11 +493,47 @@ def test_ignore_buttons_hide_a_finding_and_can_be_undone(db, client):
 
     page = client.get("/audit").get_data(as_text=True)
     assert "Stop ignoring" in page
-    needs = page.split("Needs attention")[1].split("Ignored")[0]
+    needs = page.split("Decisions to make")[1].split("Blocked by MediaDecay")[0].split('id="ignored"')[0]
     assert "Broken Thing" not in needs
     from mediadecay.models import AuditIgnore
     with db.readonly_session() as s:
         ignore_id = s.query(AuditIgnore).one().id
     _post(client, f"/audit/ignores/{ignore_id}/remove")
-    needs = client.get("/audit").get_data(as_text=True).split("Needs attention")[1]
+    needs = client.get("/audit").get_data(as_text=True).split("Decisions to make")[1].split('id="ignored"')[0]
     assert "Broken Thing" in needs
+
+
+
+# --- the three groups ---
+
+def test_a_fix_under_way_is_in_progress_and_a_replaced_file_is_fixed(db, client):
+    from datetime import datetime, timedelta
+    from mediadecay.models import ReleaseFix
+    old = datetime.now() - timedelta(days=1)
+    with db.session_scope() as s:
+        for pid, title in (("5", "Searching Thing - S01E01"), ("6", "Replaced Thing - S01E01")):
+            s.add(AuditFile(part_id=pid, rating_key=pid, title=title, status="broken", note="damaged",
+                            file_path=f"/tv/{pid}.mkv", size=1, source_app="medusa", source_title_id="tvdb1",
+                            source_title=title.split(" - ")[0], audited_at=old))
+        s.add(ReleaseFix(app="medusa", title_id="tvdb1", title="Searching Thing", part_id="5",
+                         state="searching", blocklisted=False, attempts=1))
+        s.add(ReleaseFix(app="medusa", title_id="tvdb1", title="Replaced Thing", part_id="6",
+                         state="done", note="replaced", blocklisted=False, attempts=1))
+
+    page = client.get("/audit").get_data(as_text=True)
+    decide, rest = page.split("Decisions to make")[1].split('id="in-progress"')
+    progress, fixed = rest.split('id="fixed"')[0], rest.split('id="fixed"')[1]
+
+    assert "Searching Thing" not in decide and "Replaced Thing" not in decide
+    assert "Searching Thing" in progress and "Medusa is searching" in progress and "Try now" in progress
+    assert "Replaced Thing" in fixed and "next audit checks the new file" in fixed
+
+
+def test_an_unknown_language_can_be_set(db, client):
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="8", rating_key="8", title="Looney - S01E01", status="original_unknown",
+                        note="original language unknown"))
+        s.add(AuditFile(part_id="9", rating_key="9", title="Allo - S01E01", status="untagged",
+                        note="untagged tracks, can't tell", audio_checked=True))
+    page = client.get("/audit").get_data(as_text=True).split("Decisions to make")[1].split('id="in-progress"')[0]
+    assert "Original language is" in page and "Audio is in" in page

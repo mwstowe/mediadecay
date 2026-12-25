@@ -696,32 +696,20 @@ def create_app() -> Flask:
     def audit_page():
         from mediadecay import audit as audit_mod
         from mediadecay.models import AuditFile, AuditRule
-        status = request.args.get("status") or None
-        rule_filter = request.args.get("rule", type=int)
         db = get_session()
         try:
             rules = db.query(AuditRule).order_by(AuditRule.scope, AuditRule.plex_library,
                                                  AuditRule.media_title).all()
             counts = dict(db.query(AuditFile.status, func.count()).group_by(AuditFile.status).all())
-            q = db.query(AuditFile).filter(AuditFile.status.in_(audit_mod.ATTENTION))
-            if status in audit_mod.ATTENTION:
-                q = q.filter(AuditFile.status == status)
-            if rule_filter:
-                q = q.filter(AuditFile.rule_id == rule_filter)
-            problems = q.order_by(AuditFile.status, AuditFile.title).limit(500).all()
             db.expunge_all()
         finally:
             db.close()
-        from mediadecay import ignores, releases
-        ignored = ignores.active()
-        problems = [f for f in problems
-                    if ignores.status_key(f.status) not in ignored.get(f.part_id, set())]
-        return render_template("audit.html", rules=rules, counts=counts, problems=problems,
-                               ignores=ignores.entries(),
-                               status=status, rule_filter=rule_filter,
-                               labels=audit_mod.STATUS_LABELS, attention=audit_mod.ATTENTION,
-                               wrong=releases.wrong_releases(), blocks=releases.blocks(),
-                               held=_held_originals())
+        from mediadecay import board, ignores, releases
+        from mediadecay.languages import LANGUAGES
+        return render_template("audit.html", rules=rules, counts=counts, board=board.load(),
+                               languages=sorted(LANGUAGES.items(), key=lambda kv: kv[1]),
+                               ignores=ignores.entries(), labels=audit_mod.STATUS_LABELS,
+                               blocks=releases.blocks(), held=_held_originals())
 
     def _held_originals():
         from mediadecay import holding
@@ -787,6 +775,143 @@ def create_app() -> Flask:
             flash(f"{entry['title']}: fix confirmed; replacements are searched at the next maintenance run.",
                   "info")
         return redirect(url_for("audit_page") + "#releases")
+
+    def _plex_part(row):
+        """(video, part) of an AuditFile row, from Plex."""
+        from mediadecay import audit as audit_mod
+        from mediadecay.clients import plex as plex_client
+        video = plex_client._server().fetchItem(int(row.rating_key))
+        return video, audit_mod._find_part(video, row.part_id)
+
+    def _audit_rows(part_ids):
+        from mediadecay.models import AuditFile
+        db = get_session()
+        try:
+            rows = db.query(AuditFile).filter(AuditFile.part_id.in_(list(part_ids))).all()
+            db.expunge_all()
+            return rows
+        finally:
+            db.close()
+
+    def _audit_again(part_ids):
+        """The next audit looks at these files again (whatever else is kept)."""
+        from mediadecay.models import AuditFile
+        with session_scope() as s:
+            for rec in s.query(AuditFile).filter(AuditFile.part_id.in_(list(part_ids))):
+                rec.rule_updated_at = None
+
+    def _set_audio_language(part_ids, code):
+        """Write `code` as the language of each file's untagged audio tracks."""
+        from mediadecay import audit as audit_mod
+        from mediadecay import tagging
+        from mediadecay.models import ActionLog
+        done = 0
+        for row in _audit_rows(part_ids):
+            try:
+                video, part = _plex_part(row)
+                if part is None or not part.file:
+                    continue
+                changed = []
+                for a in part.audioStreams():
+                    index = getattr(a, "index", None)
+                    if audit_mod.norm_lang(a.languageCode) in audit_mod._UNTAGGED and index is not None:
+                        if tagging.write_language(part.file, index, code):
+                            changed.append(audit_mod._audio_key(a))
+                if changed:
+                    done += 1
+                    with session_scope() as s:
+                        s.add(ActionLog(media_title=row.title, plex_rating_key=row.rating_key,
+                                        action_taken="audit_tag_fixed",
+                                        details=json.dumps({"file": part.file, "set_by_you": code,
+                                                            "changes": [f"track {k}: untagged -> {code}" for k in changed]})))
+                    try:
+                        video.analyze()
+                    except Exception:
+                        pass
+            except Exception as e:
+                log.warning(f"Setting the audio language of {row.title}: {e}")
+        _audit_again(part_ids)
+        log.info(f"Audio language {code} written into {done} file(s)")
+
+    @app.route("/audit/files/audio-language", methods=["POST"])
+    @login_required
+    def audit_audio_language():
+        """Set the language of untagged audio tracks (written into the files)."""
+        from mediadecay.languages import LANGUAGES
+        code = (request.form.get("language") or "").strip()
+        parts = request.form.getlist("part")
+        if code not in LANGUAGES or not parts:
+            flash("Choose a language from the list.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        threading.Thread(target=_set_audio_language, args=(parts, code), daemon=True).start()
+        flash(f"Writing {LANGUAGES[code]} into the untagged audio of {len(parts)} file(s); "
+              "Plex re-reads each, and the next audit sets their tracks.", "info")
+        return redirect(url_for("audit_page") + "#decisions")
+
+    @app.route("/audit/files/original-language", methods=["POST"])
+    @login_required
+    def audit_original_language():
+        """Set the original language of the movies or shows these files belong to."""
+        from mediadecay import original_language
+        from mediadecay.languages import LANGUAGES
+        code = (request.form.get("language") or "").strip()
+        parts = request.form.getlist("part")
+        if code not in LANGUAGES or not parts:
+            flash("Choose a language from the list.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        titles = set()
+        for row in _audit_rows(parts):
+            try:
+                video, _part = _plex_part(row)
+                key = getattr(video, "grandparentRatingKey", None) or video.ratingKey
+                if key not in titles:
+                    original_language.set_manual(key, code)
+                    titles.add(key)
+            except Exception as e:
+                log.warning(f"Setting the original language of {row.title}: {e}")
+        _audit_again(parts)
+        flash(f"Original language set to {LANGUAGES[code]} for {len(titles)} title(s); "
+              "the next audit uses it.", "info")
+        return redirect(url_for("audit_page") + "#decisions")
+
+    @app.route("/audit/files/<part_id>/subtitles", methods=["POST"])
+    @login_required
+    def audit_search_subtitles(part_id):
+        """Search Plex's subtitle service for this file now."""
+        from mediadecay import audit as audit_mod
+        from mediadecay.models import AuditRule
+        rows = _audit_rows([part_id])
+        if not rows:
+            flash("That file is no longer in the audit results.", "error")
+            return redirect(url_for("audit_page"))
+        row = rows[0]
+        db = get_session()
+        try:
+            rule = db.get(AuditRule, row.rule_id) if row.rule_id else None
+            if rule is not None:
+                db.expunge(rule)
+        finally:
+            db.close()
+        try:
+            video, _part = _plex_part(row)
+            found = rule is not None and audit_mod._fetch_subtitles(video, part_id, rule)
+        except Exception as e:
+            found = False
+            log.warning(f"Subtitle search for {row.title}: {e}")
+        _audit_again([part_id])
+        flash(f"{row.title}: " + ("subtitles found and added." if found else "Plex found no suitable subtitles."),
+              "info" if found else "error")
+        return redirect(url_for("audit_page") + "#decisions")
+
+    @app.route("/audit/fixes/now", methods=["POST"])
+    @login_required
+    def audit_fixes_now():
+        """Run fixes in progress now instead of waiting for their next try."""
+        ids = [int(x) for x in request.form.getlist("fix") if x.isdigit()]
+        if ids:
+            threading.Thread(target=_run_release_fixes, args=(ids,), daemon=True).start()
+            flash(f"Trying {len(ids)} fix(es) now.", "info")
+        return redirect(url_for("audit_page") + "#in-progress")
 
     def _run_release_fixes(ids):
         from mediadecay import releases

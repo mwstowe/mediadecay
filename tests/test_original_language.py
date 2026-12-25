@@ -264,3 +264,15 @@ def test_validation_accepts_original_once():
     assert audit.validate_settings(dict(ok, audio_languages="original,original"))
     assert audit.validate_settings(dict(ok, audio_languages="Original"))
     assert audit.validate_settings(dict(ok, audio_languages="jpn,eng,fra,deu"))
+
+
+
+def test_a_language_set_by_hand_wins(db, monkeypatch):
+    from types import SimpleNamespace
+    from mediadecay import original_language
+    original_language.set_manual(4242, "kor")
+    langs = original_language.OriginalLanguages([])
+    monkeypatch.setattr(langs, "radarr", lambda: (_ for _ in ()).throw(AssertionError("not asked")))
+    assert langs.lookup(SimpleNamespace(ratingKey=4242, type="movie", guids=[], locations=[])) == ("kor", "set by you")
+    original_language.set_manual(4242, None)
+    assert original_language.manual_language(4242) is None

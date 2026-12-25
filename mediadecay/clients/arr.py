@@ -9,6 +9,7 @@ from mediadecay.clients._http import raise_for_status as _ok
 
 DEFAULT_TIMEOUT = (10, 30)
 SEARCH_TIMEOUT = (10, 300)  # an interactive search asks every indexer
+GRAB_TIMEOUT = (10, 300)    # a grab waits for the download client to take the release
 
 _APPS = {"sonarr": sonarr, "radarr": radarr}
 # Sonarr calls a title a series and its files episode files; Radarr, movies.
@@ -17,10 +18,14 @@ _KIND = {"sonarr": ("series", "seriesIds", "episodefile", "seriesId"),
 
 
 def _call(app, method, path, timeout=DEFAULT_TIMEOUT, **kwargs):
+    """One API call. Only reads are retried: a POST, PUT or DELETE that timed out may
+    have been done all the same (a grab that took longer than the timeout was sent to
+    the download client, and sending it again grabbed the release twice)."""
     module = _APPS[app]
     url, headers = module._base()
+    retries = 2 if method == "get" else 0
     r = module._request_with_retry(getattr(requests, method), f"{url}/api/v3/{path}",
-                                   headers=headers, timeout=timeout, **kwargs)
+                                   retries=retries, headers=headers, timeout=timeout, **kwargs)
     _ok(r)
     return r.json() if r.content else None
 
@@ -98,7 +103,22 @@ def search_releases(app, episode_id: int | None = None, movie_id: int | None = N
 
 
 def grab(app, guid: str, indexer_id: int):
-    _call(app, "post", "release", json={"guid": guid, "indexerId": indexer_id})
+    """Grab one release (never retried; Radarr can take over 30 s to hand it to SABnzbd)."""
+    _call(app, "post", "release", timeout=GRAB_TIMEOUT, json={"guid": guid, "indexerId": indexer_id})
+
+
+def queued_for(app, title_id: int, episode_ids=()) -> list[dict]:
+    """The app's queue records (downloading or waiting to import) for a movie, or for
+    any of these episodes of a series."""
+    params = {"pageSize": 500}
+    params["seriesIds" if app == "sonarr" else "movieIds"] = title_id
+    data = _call(app, "get", "queue", params=params) or {}
+    records = data.get("records", [])
+    key = "seriesId" if app == "sonarr" else "movieId"
+    records = [r for r in records if r.get(key) == title_id]
+    if app == "sonarr" and episode_ids:
+        records = [r for r in records if r.get("episodeId") in set(episode_ids)]
+    return records
 
 
 def search_command(app, ids: list[int]):

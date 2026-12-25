@@ -11,6 +11,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
+import requests
 from sqlalchemy import func, select
 
 from mediadecay import languages
@@ -408,10 +409,19 @@ def _step_arr(fix, now, budget):
     if not still_there:
         _note(fix.id, "done", "the file was already replaced")
         return 1
+    busy = arr.queued_for(app, int(fix.title_id), eps)
+    if busy:  # a download is already under way (another run, or grabbed by hand)
+        _note(fix.id, "grabbed", f"already downloading: {busy[0].get('title')}",
+              new_release=busy[0].get("title"), attempts=fix.attempts + 1)
+        return 0
     arr.delete_file(app, int(fix.file_id))
     try:
         arr.grab(app, choice["guid"], choice["indexerId"])
         note = "grabbed"
+    except requests.Timeout:
+        # The app may well have sent it all the same: look before doing anything else.
+        busy = arr.queued_for(app, int(fix.title_id), eps)
+        note = "grabbed (the app was slow to answer)" if busy else "grab timed out; the next run looks again"
     except Exception as e:  # the old file is gone: let the app find something itself
         arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
         note = f"grab failed ({e}); asked the app to search"
@@ -471,6 +481,23 @@ def run_fixes(limit: int = 200, only: list[int] | None = None) -> dict:
 
     `only`: the fixes just confirmed on the Audit page. They run now, even when they
     were waiting (for a retry after an error, or a week after nothing was found)."""
+    import fcntl
+    lock = open(_lock_path(), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one run at a time, across processes: no double grabs
+        return _run_fixes(limit, only)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def _lock_path() -> str:
+    from mediadecay.config import get_config
+    db_path = (get_config().get("database") or {}).get("path", "mediadecay.db")
+    return f"{db_path}.fixes.lock"
+
+
+def _run_fixes(limit, only) -> dict:
     now = _utcnow_naive()
     with readonly_session() as s:
         q = s.query(ReleaseFix).filter(ReleaseFix.state.in_(("queued", "waiting", "grabbed",
@@ -564,6 +591,8 @@ def wrong_releases() -> list[dict]:
                 "languages": info.get("languages", []), "app_languages": r.release_languages,
                 "markers": market_markers(r.release_name),
                 "mode": fix_mode(info, rules.get(r.rule_id)),
+                "status": r.status, "note": r.note, "audited_at": r.audited_at,
+                "playback": bool(info.get("playback")), "source_app": r.source_app,
                 "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
         group = (r.release_group if (r.foreign and r.release_group)
                  and may_block(info, rules.get(r.rule_id)) else None)
