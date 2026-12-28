@@ -77,20 +77,32 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
 {% macro release_actions(e) %}
   {% set f = e.files[0] %}
   {% for a in e.actions %}
-  {% if a == "fix" and e.app %}<a class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}"{% if "transcode" in e.actions %} title="Find a release players can play (HDR10 or SDR) and replace the file"{% endif %}>Fix…</a>{{ rec_mark(e, "fix") }}
+  {% if a == "fix" %}<a class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '') }}" title="Blocklist this release{% if e.group %}, block {{ e.group }} for this title{% endif %}, and replace the file once a better release is found">Fix…</a>{{ rec_mark(e, "fix") }}
+  {% elif a == "fix_keep_group" %}<a class="btn btn-sm" href="{{ url_for('audit_release_fix', app=e.app, title=e.title_id, group=e.group or '', part=e.part_id or '', keep_group=1) }}" title="Blocklist this release and replace the file once a better one is found, but don't block {{ e.group }}">Replace, keep {{ e.group }}…</a>
   {% elif a == "transcode" %}{{ transcode_form(e.files | selectattr("playback") | map(attribute="part_id") | list, accent=loop.first) }}{{ rec_mark(e, "transcode") }}
-  {% endif %}
-  {% endfor %}
-  {% if "redownload" in e.actions %}
+  {% elif a == "set_audio" %}
+  <form method="post" action="{{ url_for('audit_audio_language') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="replace" value="1">
+    {% for x in e.files if x.status == "wrong_audio" %}<input type="hidden" name="part" value="{{ x.part_id }}">{% endfor %}
+    <select name="language" required title="What the audio really is: written into the file's only audio track">
+      <option value="">Audio is really…</option>
+      {% for code, name in languages %}<option value="{{ code }}" {% if code == "eng" %}selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" onclick="return confirm('Write this language into the audio track of {{ e.files | length }} file(s)? A file with several audio tracks is left alone.')">Set</button>{{ rec_mark(e, "set_audio") }}
+  </form>
+  {% elif a == "redownload" %}
   <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button class="btn btn-sm" title="Delete this file and download it again now; nothing is blocked"
-      onclick="return confirm('Delete {{ f.title | e }} and download it again? Nothing is blocked or blocklisted.')">Delete &amp; re-download</button>
+    <button class="btn btn-sm" title="Delete this file and search again now; nothing is blocked or blocklisted, so the same release may come back"
+      onclick="return confirm('Delete {{ f.title | e }} and search again? Nothing is blocked or blocklisted, so the same release may be chosen again.')">Delete &amp; search again</button>
   </form>
+  {% elif a == "discard" %}
   <form method="post" action="{{ url_for('audit_file_discard', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button class="btn btn-danger btn-sm" onclick="return confirm('Delete {{ f.title | e }}? The app won\'t fetch it again.')">Delete file</button>
-  </form>{% endif %}
+    <button class="btn btn-danger btn-sm" title="Delete the file and stop the app fetching it again" onclick="return confirm('Delete {{ f.title | e }}? The app won\'t fetch it again.')">Delete file</button>
+  </form>
+  {% elif a == "ignore" %}
   <form method="post" action="{{ url_for('audit_release_ignore') }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% for x in e.files %}<input type="hidden" name="part" value="{{ x.part_id }}">{% endfor %}
@@ -102,6 +114,8 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
     <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
       onclick="return confirm('Ignore everything the audit finds about {{ f.title | e }} now?')">Ignore all</button>
   </form>{% endif %}
+  {% endif %}
+  {% endfor %}
 {% endmacro %}
 
 {% macro group_language_forms(g) %}

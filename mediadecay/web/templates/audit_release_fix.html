@@ -15,6 +15,10 @@ and a block can be removed from the Audit page later.</p>
 
   {% if e.group %}
   <h3>1. Block {{ e.group }} for {{ e.title }} only</h3>
+  {% if not e.block %}
+  <p><label><input type="checkbox" name="keep_group" value="1" {% if keep_group %}checked{% endif %}>
+  Don't block {{ e.group }}: only blocklist this release and replace the file</label></p>
+  {% endif %}
   {% if e.block %}
   <p>Already blocked (since {{ e.block.created_at.strftime('%Y-%m-%d') }}).</p>
   {% elif e.app == "medusa" %}

@@ -61,7 +61,7 @@ def pending(value, now=None) -> dict | None:
     return data
 
 
-def _release_actions(file_item) -> list[str]:
+def _release_actions(file_item, entry=None) -> list[str]:
     """The actions for a release finding, recommended first.
 
     Dolby Vision profile 5: a replacement release (Fix…) keeps the picture as it was
@@ -71,9 +71,16 @@ def _release_actions(file_item) -> list[str]:
     if file_item.get("playback"):
         tried = fix is not None and fix.state == "done"
         return (["transcode", "fix"] if tried else ["fix", "transcode"]) + ["ignore"]
-    acts = ["fix"]
-    if file_item.get("status") == "broken" and file_item.get("source_app"):
-        acts += ["redownload", "discard"]
+    managed = bool(file_item.get("source_app"))
+    acts = ["fix"] if managed else []
+    if entry and entry.get("group") and entry.get("block") is None and managed:
+        acts.append("fix_keep_group")  # replace it, blocklist the release, don't ban the group
+    if file_item.get("status") == "wrong_audio":
+        # The release may be right and the tag (or the detection) wrong: when the app says
+        # the release has the audio wanted, setting the language is the better first try.
+        acts = ["set_audio"] + acts if file_item.get("claims_wanted") else acts + ["set_audio"]
+    if managed and (entry is None or len(entry.get("files") or [1]) == 1):
+        acts += ["redownload", "discard"]  # delete and search again; delete for good
     return acts + ["ignore"]
 
 
@@ -140,7 +147,7 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
             redo = f.get("fix") is not None and f["fix"].state == "done"
             f["why_again"] = "replaced before, and the new file has the same problem" if redo else None
         if parts["decide"]:
-            actions = _release_actions(parts["decide"][0])
+            actions = _release_actions(parts["decide"][0], {**e, "files": parts["decide"]})
             decisions.append({**e, "kind": "release", "files": parts["decide"],
                               "problem": parts["decide"][0]["signals"],
                               "actions": actions, "recommended": recommended(actions)})

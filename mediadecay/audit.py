@@ -958,6 +958,21 @@ def _load_heard(value) -> tuple[dict, list]:
     return dict(data), []
 
 
+def remember_tagged(part_id, keys, code) -> None:
+    """You set these audio tracks' language: keep it as what was heard and written, so
+    the audit doesn't listen again and write the old language back."""
+    with session_scope() as s:
+        rec = s.query(AuditFile).filter(AuditFile.part_id == str(part_id)).one_or_none()
+        if rec is None:
+            return
+        found, written = _load_heard(rec.audio_detected)
+        for key in keys:
+            found[key] = code
+            if key not in written:
+                written.append(key)
+        rec.audio_detected = json.dumps({"tracks": found, "written": written}, sort_keys=True)
+
+
 def _pending_kind(row) -> str | None:
     try:
         return (json.loads(getattr(row, "pending", None) or "null") or {}).get("kind")

@@ -755,15 +755,16 @@ def create_app() -> Flask:
             return redirect(url_for("audit_page") + "#releases")
         if request.method == "GET":
             others = None
+            keep_group = bool(args.get("keep_group"))
             if entry["group"]:
                 counts = releases.group_counts(entry["app"], entry["title_id"])
                 others = max(0, counts.get(entry["group"].lower(), 0) - len(entry["files"]))
-            return render_template("audit_release_fix.html", e=entry, others=others,
+            return render_template("audit_release_fix.html", e=entry, others=others, keep_group=keep_group,
                                    term=releases.block_term(entry["group"]) if entry["group"] else None,
                                    tag=releases._tag_label(entry["group"]) if entry["group"] else None,
                                    profile=releases.PROFILE_PREFIX + (entry["group"] or ""))
         try:
-            ids = releases.fix_entry(entry)
+            ids = releases.fix_entry(entry, block_group=not args.get("keep_group"))
         except Exception as e:
             log.warning(f"Release fix for {entry['title']}: {e}")
             flash(f"Could not apply the fix: {e}", "error")
@@ -813,8 +814,10 @@ def create_app() -> Flask:
                 log.warning(f"Auditing {len(part_ids)} file(s) again: {e}")
         threading.Thread(target=run, daemon=True).start()
 
-    def _set_audio_language(part_ids, code):
-        """Write `code` as the language of each file's untagged audio tracks."""
+    def _set_audio_language(part_ids, code, replace=False):
+        """Write `code` as the language of each file's untagged audio tracks. `replace`
+        (a wrong tag or detection): of the file's only audio track, whatever it says now;
+        a file with several audio tracks is left alone (which one is wrong isn't known)."""
         from mediadecay import audit as audit_mod
         from mediadecay import tagging
         from mediadecay.models import ActionLog
@@ -825,12 +828,22 @@ def create_app() -> Flask:
                 if part is None or not part.file:
                     continue
                 changed = []
-                for a in part.audioStreams():
+                streams = part.audioStreams()
+                real = [a for a in streams if not audit_mod._is_commentary(a)]
+                if replace and len(real) != 1:
+                    log.info(f"{row.title}: {len(real)} audio tracks; not retagged, set them by hand")
+                    continue
+                for a in (real if replace else streams):
                     index = getattr(a, "index", None)
-                    if audit_mod.norm_lang(a.languageCode) in audit_mod._UNTAGGED and index is not None:
+                    if index is None:
+                        continue
+                    if replace or audit_mod.norm_lang(a.languageCode) in audit_mod._UNTAGGED:
+                        if audit_mod.norm_lang(a.languageCode) == code:
+                            continue
                         if tagging.write_language(part.file, index, code):
                             changed.append(audit_mod._audio_key(a))
                 if changed:
+                    audit_mod.remember_tagged(row.part_id, changed, code)
                     done += 1
                     with session_scope() as s:
                         s.add(ActionLog(media_title=row.title, plex_rating_key=row.rating_key,
@@ -858,8 +871,9 @@ def create_app() -> Flask:
             return redirect(url_for("audit_page") + "#decisions")
         from mediadecay import audit as audit_mod
         audit_mod.set_pending(parts, f"you set the audio to {LANGUAGES[code]}; writing it into the file")
-        threading.Thread(target=_set_audio_language, args=(parts, code), daemon=True).start()
-        flash(f"Writing {LANGUAGES[code]} into the untagged audio of {len(parts)} file(s); "
+        replace = bool(request.form.get("replace"))
+        threading.Thread(target=_set_audio_language, args=(parts, code, replace), daemon=True).start()
+        flash(f"Writing {LANGUAGES[code]} into the audio of {len(parts)} file(s); "
               "Plex re-reads each, and the files are audited again a couple of minutes later.", "info")
         return redirect(url_for("audit_page") + "#in-progress")
 
@@ -1041,6 +1055,11 @@ def create_app() -> Flask:
         flash("No longer ignored; the findings show again.", "info")
         return redirect(url_for("audit_page") + "#ignored")
 
+    def _wrong_release(row) -> bool:
+        """The file is listed as a wrong release (broken, wrong audio, or a wrong market,
+        burned-in subtitles or playback finding)."""
+        return row.status in ("broken", "wrong_audio") or bool(row.foreign)
+
     @app.route("/audit/files/<part_id>/redownload", methods=["POST"])
     @login_required
     def audit_file_redownload(part_id):
@@ -1048,9 +1067,9 @@ def create_app() -> Flask:
         the app searches right away (Medusa: the episode is set to Wanted)."""
         from mediadecay import releases
         row = _audit_row(part_id)
-        if row is None or row.status != "broken" or not row.source_app:
-            flash("Only a broken file managed by Sonarr, Radarr or Medusa can be downloaded again here.",
-                  "error")
+        if row is None or not _wrong_release(row) or not row.source_app:
+            flash("Only a file with a release finding, managed by Sonarr, Radarr or Medusa, "
+                  "can be downloaded again here.", "error")
             return redirect(url_for("audit_page"))
         try:
             done = releases.discard(row, refetch=True)
@@ -1073,8 +1092,9 @@ def create_app() -> Flask:
                 db.expunge(row)
         finally:
             db.close()
-        if row is None or row.status != "broken":
-            flash("Only a file the audit found broken can be deleted here.", "error")
+        if row is None or not _wrong_release(row) or not row.source_app:
+            flash("Only a file with a release finding, managed by Sonarr, Radarr or Medusa, "
+                  "can be deleted here.", "error")
             return redirect(url_for("audit_page"))
         try:
             done = releases.discard(row)

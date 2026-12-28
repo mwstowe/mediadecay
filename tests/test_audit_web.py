@@ -432,11 +432,14 @@ def test_a_broken_file_can_be_deleted_from_needs_attention(db, client, monkeypat
         s.add(AuditFile(part_id="8", rating_key="8", title="Other", status="wrong_audio", source_app="sonarr"))
 
     page = client.get("/audit").get_data(as_text=True)
-    assert page.count(">Delete file</button>") == 1, "only for broken files"
+    assert page.count(">Delete file</button>") == 2, "for files with a release finding"
 
-    _post(client, "/audit/files/8/discard")
     _post(client, "/audit/files/9/discard")
     assert done == ["9"]
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="7", rating_key="7", title="Fine", status="ok", source_app="sonarr"))
+    _post(client, "/audit/files/7/discard")
+    assert done == ["9"], "a file without a finding is not deleted from here"
 
 
 def test_the_version_is_shown(client):
@@ -487,7 +490,7 @@ def test_ignore_buttons_hide_a_finding_and_can_be_undone(db, client):
         s.add(AuditFile(part_id="77", rating_key="77", title="Broken Thing", status="broken",
                         file_path="/tv/x.mkv", size=5, note="damaged", source_app="sonarr"))
     page = client.get("/audit").get_data(as_text=True)
-    assert "Broken Thing" in page and "Delete &amp; re-download" in page and "Ignore all" in page
+    assert "Broken Thing" in page and "Delete &amp; search again" in page and "Ignore all" in page
 
     _post(client, "/audit/files/77/ignore", what="issue")
 

@@ -159,3 +159,110 @@ def test_an_implausible_number_gone_is_kept(db):
     assert audit.forget_gone(files, covered=set(), rule_ids={1}) == 0
     with db.readonly_session() as s:
         assert s.query(AuditFile).count() == 60
+
+
+# --- hardcoded subtitles and wrong audio: more than one remedy ---
+
+def _hardsub(db, group="ADN"):
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="21", rating_key="21", title="Show - S01E01", status="ok", size=1,
+                        file_path="/tv/a.mkv", source_app="sonarr", source_title_id="99",
+                        source_title="Show", source_file_id="5", source_episodes=json.dumps([1]),
+                        release_name="Show.S01E01.1080p.WEB-DL-ADN", release_group=group,
+                        foreign=json.dumps({"signals": ["burned-in subtitles"], "languages": []})))
+
+
+def test_burned_in_subtitles_offer_a_replacement_that_keeps_the_group(db, client):
+    _hardsub(db)
+    decide, _ = _sections(client)
+    for label in ("Fix…", "Replace, keep ADN…", "Delete &amp; search again", "Delete file", "Ignore"):
+        assert label in decide, label
+    assert decide.index(">Fix…</a>") < decide.index("Replace, keep ADN")
+
+
+def test_replacing_with_the_group_kept_blocklists_the_release_but_not_the_group(db, client, monkeypatch):
+    from mediadecay import releases
+    _hardsub(db)
+    blocked, queued = [], []
+    monkeypatch.setattr(releases, "block", lambda *a: blocked.append(a))
+    monkeypatch.setattr(releases, "queue_fix", lambda row, **kw: queued.append(row.part_id) or 1)
+    monkeypatch.setattr(releases, "group_counts", lambda *a: {"adn": 1})
+
+    page = client.get("/audit/releases/fix?app=sonarr&title=99&group=ADN&keep_group=1").get_data(as_text=True)
+    assert 'name="keep_group"' in page and "checked" in page
+
+    _post(client, "/audit/releases/fix", part="", app="sonarr", title="99", group="ADN", keep_group="1")
+    assert queued == ["21"] and blocked == []
+
+    _post(client, "/audit/releases/fix", part="", app="sonarr", title="99", group="ADN")
+    assert blocked, "without the box the group is blocked as before"
+
+
+def test_delete_and_search_again_works_for_any_release_finding(db, client, monkeypatch):
+    from mediadecay import releases
+    _hardsub(db)
+    done = []
+    monkeypatch.setattr(releases, "discard", lambda row, refetch=False: done.append(refetch) or "ok")
+    _post(client, "/audit/files/21/redownload")
+    assert done == [True]
+
+
+def _wrong_audio(db, languages):
+    with db.session_scope() as s:
+        rule = AuditRule(scope="library", plex_library="Movies", enabled=True, audio_languages="eng",
+                         subtitles="off", subtitle_language="eng", subtitle_types="full")
+        s.add(rule)
+        s.flush()
+        s.add(AuditFile(part_id="31", rating_key="31", title="Looney Tunes - S01E01", status="wrong_audio",
+                        note="audio is ita, wanted eng", size=1, file_path="/tv/lt.mkv", rule_id=rule.id,
+                        source_app="sonarr", source_title_id="7", source_title="Looney Tunes",
+                        source_file_id="1", source_episodes=json.dumps([1]), release_languages=languages,
+                        audio_detected=json.dumps({"tracks": {"1": "ita"}, "written": []})))
+
+
+def test_wrong_audio_can_be_set_and_comes_first_when_the_release_says_it_is_right(db, client):
+    _wrong_audio(db, "English")
+    decide, _ = _sections(client)
+    assert "Audio is really" in decide and decide.index("Audio is really") < decide.index(">Fix…</a>")
+    assert "(recommended)" in decide
+
+
+def test_wrong_audio_is_second_when_the_release_has_no_wanted_language(db, client):
+    _wrong_audio(db, "Italian")
+    decide, _ = _sections(client)
+    assert decide.index(">Fix…</a>") < decide.index("Audio is really")
+
+
+def test_setting_the_audio_overwrites_a_wrong_tag_and_stays_set(db, client, monkeypatch):
+    import threading
+    from mediadecay import tagging
+    from mediadecay.web import app as app_module  # noqa: F401
+    _wrong_audio(db, "English")
+    stream = types.SimpleNamespace(languageCode="ita", index=1, id=11, title="", displayTitle="Italian",
+                                   channels=2)
+    part = types.SimpleNamespace(file="/tv/lt.mkv", audioStreams=lambda: [stream])
+    video = types.SimpleNamespace(analyze=lambda: None)
+    written = []
+    monkeypatch.setattr(tagging, "write_language", lambda path, i, code: written.append((path, i, code)) or True)
+    monkeypatch.setattr("mediadecay.audit._is_commentary", lambda a: False)
+    monkeypatch.setattr(audit, "audit_parts", lambda ids: None)
+    import time
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Now:
+        def __init__(self, target, args=(), kwargs=None, daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(threading, "Thread", Now)
+    from mediadecay.clients import plex as plex_client
+    monkeypatch.setattr(plex_client, "_server", lambda: types.SimpleNamespace(fetchItem=lambda k: video))
+    monkeypatch.setattr(audit, "_find_part", lambda v, pid: part)
+
+    _post(client, "/audit/files/audio-language", part="31", language="eng", replace="1")
+
+    assert written == [("/tv/lt.mkv", 1, "eng")]
+    with db.readonly_session() as s:
+        kept = json.loads(s.query(AuditFile).one().audio_detected)
+    assert kept == {"tracks": {"1": "eng"}, "written": ["1"]}, "kept, so the audit doesn't write ita back"

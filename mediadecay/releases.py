@@ -562,6 +562,21 @@ def release_keys(row) -> set[str]:
     return keys
 
 
+def _claims_wanted(row, rule) -> bool:
+    """The app says this release has audio in a language the rule wants: when the
+    audit found the audio wrong, the track's tag (or the detection) may be what's wrong."""
+    if rule is None or not row.release_languages:
+        return False
+    from mediadecay import audit as audit_mod
+    from mediadecay.languages import LANGUAGES
+    try:
+        wanted = set().union(*[langs for _, langs in audit_mod._wanted_audio(rule, row.original_language)])
+    except TypeError:
+        return False
+    said = row.release_languages.lower()
+    return any(LANGUAGES.get(code, "\0").lower() in said for code in wanted)
+
+
 def wrong_releases() -> list[dict]:
     """Files needing a new release, grouped: one entry per (title, group) for
     foreign-market files from a known group, one per file otherwise."""
@@ -594,6 +609,7 @@ def wrong_releases() -> list[dict]:
                 "status": r.status, "note": r.note, "audited_at": r.audited_at,
                 "playback": bool(info.get("playback")), "source_app": r.source_app,
                 "pending": getattr(r, "pending", None),
+                "claims_wanted": _claims_wanted(r, rules.get(r.rule_id)),
                 "fix": f, "fix_state": FIX_STATES.get(f.state, f.state) if f else None}
         group = (r.release_group if (r.foreign and r.release_group)
                  and may_block(info, rules.get(r.rule_id)) else None)
@@ -636,12 +652,13 @@ def _rule_setting(audit_file, name):
         return getattr(rule, name, None) if rule is not None else None
 
 
-def fix_entry(entry, parts=None) -> list[int]:
+def fix_entry(entry, parts=None, block_group=True) -> list[int]:
     """Apply a fix to one wrong-releases entry (or only its files in `parts`): block
-    the group for the title if there is one, and queue each file's replacement.
+    the group for the title if there is one (unless `block_group` is off: only the
+    release is blocklisted), and queue each file's replacement.
     Returns the fix ids. Callers: the confirmation page, and auto_fix."""
     from mediadecay.models import AuditFile
-    if entry["group"] and entry["block"] is None:
+    if block_group and entry["group"] and entry["block"] is None:
         block(entry["app"], entry["title_id"], entry["title"], entry["group"])
     ids = []
     for f in entry["files"]:
