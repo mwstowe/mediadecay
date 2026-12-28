@@ -457,3 +457,19 @@ def test_import_now_for_sonarr_and_radarr(monkeypatch):
     intake.import_now("/scratch/radarr/Film.2020", "radarr")
     assert calls == [("sonarr", "post", "command", {"name": "DownloadedEpisodesScan", "path": "/scratch/sonarr/Show.S01E01"}),
                      ("radarr", "post", "command", {"name": "DownloadedMoviesScan", "path": "/scratch/radarr/Film.2020"})]
+
+
+def test_the_last_line_printed_is_done(tmp_path, monkeypatch, capsys):
+    """The downloader shows the last line of output."""
+    from mediadecay import intake, leftovers
+    release = tmp_path / "Show.S01E01"
+    release.mkdir()
+    monkeypatch.setattr(intake._config, "load_config", lambda path=None: {})
+    monkeypatch.setattr("mediadecay.db.init_db", lambda: None)
+    monkeypatch.setattr(intake, "_drop_privileges", lambda path: None)
+    monkeypatch.setattr(intake, "run_intake", lambda *a, **kw: type("R", (), {"lines": lambda self: ["Checked it"]})())
+    monkeypatch.setattr(leftovers, "run_after_intake", lambda *a: True)
+    assert intake.main(["--category", "medusa", str(release)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == "Checked it" and "leftovers in the background" in lines[1]
+    assert lines[-1] == "Done."

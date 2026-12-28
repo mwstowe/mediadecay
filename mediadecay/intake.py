@@ -579,6 +579,7 @@ def main(argv=None):
     print("\n".join(result.lines()))
     if not args.dry_run and leftovers.run_after_intake(category, args.config):
         print(f"  checking the {category} import folder for leftovers in the background")
+    print("Done.")  # the downloader shows the last line of output
     return 0
 
 
