@@ -266,3 +266,59 @@ def test_setting_the_audio_overwrites_a_wrong_tag_and_stays_set(db, client, monk
     with db.readonly_session() as s:
         kept = json.loads(s.query(AuditFile).one().audio_detected)
     assert kept == {"tracks": {"1": "eng"}, "written": ["1"]}, "kept, so the audit doesn't write ita back"
+
+
+# --- a later choice of audio ---
+
+def _later(db):
+    with db.session_scope() as s:
+        rule = AuditRule(scope="library", plex_library="Anime", enabled=True, audio_languages="jpn,eng",
+                         subtitles="when_audio_differs", subtitle_language="eng", subtitle_types="full",
+                         report_second_choice=True, release_fixes="auto")
+        s.add(rule)
+        s.flush()
+        s.add(AuditFile(part_id="41", rating_key="41", title="Tokyo Revengers - S02E05", status="second_choice",
+                        note="audio is eng only; the 1st choice, jpn, isn't there", size=1, rule_id=rule.id,
+                        file_path="/tv/tr.mkv", source_app="sonarr", source_title_id="3",
+                        source_title="Tokyo Revengers", source_file_id="9", source_episodes=json.dumps([5])))
+
+
+def test_a_later_choice_is_a_decision_with_fix_and_keep_it(db, client):
+    _later(db)
+    decide, _ = _sections(client)
+    assert "Tokyo Revengers" in decide and "1st choice, jpn" in decide
+    assert ">Fix…</a>" in decide and "Keep it" in decide
+    assert "Delete file" not in decide and "Audio is really" not in decide, "it plays; nothing to delete or retag"
+
+
+def test_a_later_choice_is_never_fixed_automatically_and_wants_only_the_1st_choice(db):
+    from mediadecay import releases
+    _later(db)
+    entry = releases.wrong_releases()[0]
+    assert entry["files"][0]["mode"] == "list"
+    with db.readonly_session() as s:
+        row = s.query(AuditFile).one()
+        s.expunge(row)
+    assert releases._want_languages(row) == {"jpn"}
+
+
+def test_the_fix_for_a_later_choice_needs_a_release_that_says_it_has_the_1st_choice():
+    from mediadecay import releases
+    fix = types.SimpleNamespace(bad_languages=None, want_languages="jpn", group=None, release_name="old",
+                                needs="first_choice")
+    unknown = {"title": "Show.S02E05.1080p", "languages": [], "rejections": []}
+    japanese = {"title": "Show.S02E05.JPN", "languages": [{"name": "Japanese"}], "rejections": []}
+    english = {"title": "Show.S02E05.ENG", "languages": [{"name": "English"}], "rejections": []}
+    assert releases._candidate([english, unknown, japanese], fix) is japanese
+
+
+def test_keeping_it_ignores_the_finding_until_the_file_changes(db, client):
+    _later(db)
+    _post(client, "/audit/releases/ignore", part="41")
+    decide, _ = _sections(client)
+    assert "Tokyo Revengers" not in decide
+
+
+def test_the_rule_form_has_the_setting(db, client):
+    page = client.get("/audit/rules/new?scope=library&plex_library=Movies").get_data(as_text=True)
+    assert 'name="report_second_choice"' in page

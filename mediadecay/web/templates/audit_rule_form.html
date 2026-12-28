@@ -51,6 +51,9 @@
       <option value="report" {% if values.if_no_preferred_audio == "report" %}selected{% endif %}>report it as wrong audio</option>
       <option value="accept" {% if values.if_no_preferred_audio == "accept" %}selected{% endif %}>accept another language</option>
     </select></label></p>
+  <p><label><input type="checkbox" name="report_second_choice" {% if values.report_second_choice %}checked{% endif %}>
+    Also report a file whose audio is only a later choice (say, English when Japanese is the 1st choice), so a better
+    release can be looked for. It still plays; "Keep it" leaves it alone.</label></p>
 
   <h3>Subtitles</h3>
   <p><label>Subtitles must be on<br>

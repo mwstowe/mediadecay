@@ -75,6 +75,9 @@ def _release_actions(file_item, entry=None) -> list[str]:
     acts = ["fix"] if managed else []
     if entry and entry.get("group") and entry.get("block") is None and managed:
         acts.append("fix_keep_group")  # replace it, blocklist the release, don't ban the group
+    if file_item.get("status") == "second_choice":
+        # it plays: look for the better release, or keep it (Ignore)
+        return acts + ["ignore"]
     if file_item.get("status") == "wrong_audio":
         # The release may be right and the tag (or the detection) wrong: when the app says
         # the release has the audio wanted, setting the language is the better first try.

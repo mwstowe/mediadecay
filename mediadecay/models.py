@@ -179,6 +179,8 @@ class AuditRule(Base):
     pgs_to_srt: Mapped[str] = mapped_column(String, default="off")
     # Apply the post-processing fixes (title tags, FLAC to AC-3, .m2ts, discs) to the files.
     apply_fixes: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Report a file whose best audio is not the rule's 1st choice (only a later one is there).
+    report_second_choice: Mapped[bool] = mapped_column(Boolean, default=False)
     # A file players can't play (Dolby Vision profile 5) with no playable release found:
     # never / when_no_release (transcode.py: tone-mapped to 1080p SDR).
     transcode_unplayable: Mapped[str] = mapped_column(String, default="never")

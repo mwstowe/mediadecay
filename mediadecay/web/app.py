@@ -613,6 +613,7 @@ def create_app() -> Flask:
             "burned_inferior_block": form.get("burned_inferior_block", "never"),
             "pgs_to_srt": form.get("pgs_to_srt", "off"),
             "apply_fixes": "apply_fixes" in form,
+            "report_second_choice": "report_second_choice" in form,
             "transcode_unplayable": form.get("transcode_unplayable", "never"),
             "enabled": "enabled" in form,
         }
@@ -656,7 +657,7 @@ def create_app() -> Flask:
                     "set_selection", "fetch_subtitles", "release_fixes", "broken_files",
                     "burned_unneeded_fixes", "burned_unneeded_block",
                     "burned_inferior_fixes", "burned_inferior_block", "pgs_to_srt", "apply_fixes",
-                    "transcode_unplayable", "enabled")}
+                    "report_second_choice", "transcode_unplayable", "enabled")}
             else:
                 values = {"scope": request.args.get("scope", "library"),
                           "plex_library": request.args.get("plex_library"),
@@ -669,7 +670,8 @@ def create_app() -> Flask:
                           "broken_files": "replace_first",
                           "burned_unneeded_fixes": "list", "burned_unneeded_block": "never",
                           "burned_inferior_fixes": "list", "burned_inferior_block": "never",
-                          "pgs_to_srt": "off", "apply_fixes": True, "transcode_unplayable": "never",
+                          "pgs_to_srt": "off", "apply_fixes": True, "report_second_choice": False,
+                          "transcode_unplayable": "never",
                           "enabled": True}
         from mediadecay import languages
 
@@ -1058,7 +1060,7 @@ def create_app() -> Flask:
     def _wrong_release(row) -> bool:
         """The file is listed as a wrong release (broken, wrong audio, or a wrong market,
         burned-in subtitles or playback finding)."""
-        return row.status in ("broken", "wrong_audio") or bool(row.foreign)
+        return row.status in ("broken", "wrong_audio") or bool(row.foreign)  # not second_choice: it plays
 
     @app.route("/audit/files/<part_id>/redownload", methods=["POST"])
     @login_required

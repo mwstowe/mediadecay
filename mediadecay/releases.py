@@ -349,6 +349,8 @@ def _candidate(releases, fix):
             continue
         if want and codes and not codes & want:
             continue
+        if getattr(fix, "needs", None) == "first_choice" and not codes & want:
+            continue  # a release that doesn't say it has the audio could be this file again
         return r
     return None
 
@@ -557,7 +559,7 @@ def release_keys(row) -> set[str]:
     looks wrong, wrong audio, or a broken file."""
     from mediadecay import ignores
     keys = {ignores.signal_key(x) for x in ignores.signals_of(row)}
-    if row.status in ("wrong_audio", "broken"):
+    if row.status in ("wrong_audio", "broken", "second_choice"):
         keys.add(ignores.status_key(row.status))
     return keys
 
@@ -583,7 +585,7 @@ def wrong_releases() -> list[dict]:
     from mediadecay.models import AuditFile, AuditRule
     with readonly_session() as s:
         rows = s.query(AuditFile).filter(
-            (AuditFile.foreign.isnot(None)) | (AuditFile.status.in_(("wrong_audio", "broken")))
+            (AuditFile.foreign.isnot(None)) | (AuditFile.status.in_(("wrong_audio", "broken", "second_choice")))
         ).order_by(AuditFile.title).all()
         blocks = s.query(ReleaseBlock).all()
         fixes = s.query(ReleaseFix).order_by(ReleaseFix.id).all()
@@ -602,10 +604,11 @@ def wrong_releases() -> list[dict]:
         f = fix_of.get(r.part_id)
         item = {"part_id": r.part_id, "title": r.title, "release_name": r.release_name,
                 "signals": ("; ".join(info.get("signals", []))
-                            or (f"broken file: {r.note}" if r.status == "broken" else "wrong audio")),
+                            or (f"broken file: {r.note}" if r.status == "broken"
+                                else r.note if r.status == "second_choice" else "wrong audio")),
                 "languages": info.get("languages", []), "app_languages": r.release_languages,
                 "markers": market_markers(r.release_name),
-                "mode": fix_mode(info, rules.get(r.rule_id)),
+                "mode": "list" if r.status == "second_choice" else fix_mode(info, rules.get(r.rule_id)),
                 "status": r.status, "note": r.note, "audited_at": r.audited_at,
                 "playback": bool(info.get("playback")), "source_app": r.source_app,
                 "pending": getattr(r, "pending", None),
@@ -641,8 +644,10 @@ def _want_languages(audit_file):
         rule = s.get(AuditRule, audit_file.rule_id) if audit_file.rule_id else None
         if rule is None:
             return set()
-        return set().union(*[langs for _, langs in audit_mod._wanted_audio(
-            rule, audit_file.original_language)])
+        wanted = audit_mod._wanted_audio(rule, audit_file.original_language)
+        if audit_file.status == "second_choice":
+            wanted = wanted[:1]  # only the 1st choice is a better release than this one
+        return set().union(*[langs for _, langs in wanted])
 
 
 def _rule_setting(audit_file, name):
@@ -678,7 +683,8 @@ def fix_entry(entry, parts=None, block_group=True) -> list[int]:
             needs = "playable" if (json.loads(row.foreign) or {}).get("playback") else None
             ids.append(queue_fix(row, bad_languages=f["languages"], needs=needs))
         else:
-            ids.append(queue_fix(row, want_languages=_want_languages(row)))
+            ids.append(queue_fix(row, want_languages=_want_languages(row),
+                                 needs="first_choice" if row.status == "second_choice" else None))
     return ids
 
 

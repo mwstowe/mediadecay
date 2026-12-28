@@ -132,7 +132,11 @@ library's.
 - **Audio**: up to three choices, best first, picked from a list. "Original language"
   is each title's own language, from Radarr, Sonarr, Medusa's production country, or
   TMDB if `tmdb.api_key` is set. If none of them is in the file: report it as wrong
-  audio, or accept another language.
+  audio, or accept another language. A file with only a later choice (English when
+  the rule says `jpn, eng`) plays fine and isn't reported, unless the rule's **report
+  a later choice** box is ticked: it then shows under Decisions with **Fix…** (a
+  release is accepted only if the app says it has the 1st choice; never automatic) and
+  **Keep it** (an ignore that ends when the file or rule changes).
 - **Subtitles**: never (left alone), always, or only when the audio isn't in the
   subtitle language (otherwise turned off); the subtitle language; and which kinds
   count, best first: full, SDH, forced. For example `full, sdh` wants regular or SDH
@@ -682,7 +686,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.21.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.22.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

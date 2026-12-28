@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 # Statuses that are findings (audit.ATTENTION, without the import cycle).
 _FINDING_STATUSES = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown",
-                     "broken", "disc_image", "disc_choice")
+                     "broken", "disc_image", "disc_choice", "second_choice")
 
 
 def status_key(status: str) -> str:

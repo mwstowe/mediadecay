@@ -393,3 +393,29 @@ def test_validate_settings_rejects(field, value):
                     subtitles="always", if_no_preferred_audio="report")
     settings[field] = value
     assert audit.validate_settings(settings), f"{field}={value!r} must be rejected"
+
+
+# --- a later choice of audio ---
+
+def test_audio_that_is_only_a_later_choice_is_reported_when_the_rule_asks():
+    r = rule(audio_languages="jpn,eng", subtitles="when_audio_differs", report_second_choice=True)
+    p = audit.plan_part(part([A(1, "eng")]), r)
+    assert p.status == "ok"
+    note = audit.second_choice_note(p, r)
+    assert note and "eng only" in note and "jpn" in note
+
+    first = audit.plan_part(part([A(1, "eng"), A(2, "jpn")]), r)
+    assert audit.second_choice_note(first, r) is None, "the 1st choice is there"
+    assert audit.second_choice_note(p, rule(audio_languages="jpn,eng")) is None, "off unless asked"
+
+
+def test_a_single_choice_rule_has_no_later_choice():
+    r = rule(audio_languages="eng", report_second_choice=True)
+    assert audit.second_choice_note(audit.plan_part(part([A(1, "eng")]), r), r) is None
+
+
+def test_the_original_language_counts_as_the_1st_choice():
+    r = rule(audio_languages="original,eng", report_second_choice=True)
+    p = audit.plan_part(part([A(1, "eng")]), r, original="jpn")
+    assert "jpn" in audit.second_choice_note(p, r, "jpn")
+    assert audit.second_choice_note(p, r, None) is None, "original unknown: nothing to compare"

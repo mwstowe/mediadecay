@@ -47,7 +47,7 @@ PGS_MODES = ("off", "when_wanted", "always")
 PGS_PER_RUN = 20
 # Statuses that need attention, for the Audit page and the nightly email.
 ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken",
-             "disc_image", "disc_choice")
+             "disc_image", "disc_choice", "second_choice")
 MAX_AUDIO_CHOICES = 3
 MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
@@ -191,6 +191,21 @@ class Plan:
     note: str = ""
 
 
+def second_choice_note(plan, rule, original=None) -> str | None:
+    """Why the audio that plays is only a later choice of the rule, or None when it is
+    the 1st choice (or the rule doesn't ask to report it)."""
+    if not getattr(rule, "report_second_choice", False) or plan.audio is None or not plan.audio_preferred:
+        return None
+    wanted = _wanted_audio(rule, original)
+    have = norm_lang(plan.audio.languageCode)
+    for rank, (label, langs) in enumerate(wanted):
+        if have in langs:
+            if rank == 0:
+                return None
+            return f"audio is {have} only; the 1st choice, {wanted[0][0]}, isn't there"
+    return None
+
+
 def pick_subtitle(streams, language: str, kinds: list[str], looks_full=frozenset()):
     want = norm_lang(language)
     matching = [s for s in streams if norm_lang(s.languageCode) == want]
@@ -311,6 +326,8 @@ def validate_settings(s: dict) -> list[str]:
         errors.append("Broken files: replace once a replacement is found, or delete and search right away")
     if s.get("transcode_unplayable", "never") not in ("never", "when_no_release"):
         errors.append("Files players can't play: never transcode, or when no playable release is found")
+    if s.get("report_second_choice") not in (None, True, False):
+        errors.append("Later-choice audio: report it or not")
     if s.get("pgs_to_srt", "off") not in PGS_MODES:
         errors.append("Picture subtitles to text: off, when they're wanted, or always")
     for case in ("unneeded", "inferior"):
@@ -1278,6 +1295,11 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
                             "stopgap": plan.stopgap,
                             "users": len(set_for)})))
 
+    if status == "ok":
+        later = second_choice_note(plan, rule, original)
+        if later:
+            status, note = "second_choice", later  # after the tracks were chosen: it plays fine
+
     if fixes and not note:
         note = "; ".join(f"audio {'untagged' if tag in _UNTAGGED else 'tagged ' + tag}; sounds like {h}"
                          for _, tag, h in fixes)
@@ -1295,7 +1317,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         only = None
     signals = signals + unplayable
     source = None
-    if (signals or status == "wrong_audio") and sources is not None:
+    if (signals or status in ("wrong_audio", "second_choice")) and sources is not None:
         try:
             source = sources.of(part.file)
         except Exception as e:
@@ -1317,7 +1339,7 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
 
     if dry_run:
         return
-    if not signals and status not in ("wrong_audio", "broken"):
+    if not signals and status not in ("wrong_audio", "broken", "second_choice"):
         # Not a wrong release (any more): a fix still waiting or searching isn't needed.
         with session_scope() as s:
             for fix in s.query(ReleaseFix).filter(
@@ -1670,6 +1692,7 @@ STATUS_LABELS = {
     "subtitles_added": "subtitles added",
     "subtitles_missing": "subtitles missing",
     "wrong_audio": "wrong audio",
+    "second_choice": "audio is a later choice",
     "untagged": "can't tell (untagged)",
     "original_unknown": "original language unknown",
     "broken": "broken file",
