@@ -322,3 +322,147 @@ def test_keeping_it_ignores_the_finding_until_the_file_changes(db, client):
 def test_the_rule_form_has_the_setting(db, client):
     page = client.get("/audit/rules/new?scope=library&plex_library=Movies").get_data(as_text=True)
     assert 'name="report_second_choice"' in page
+
+
+# --- one decision for a whole show ---
+
+def _show(db, n=3, **extra):
+    with db.session_scope() as s:
+        for i in range(1, n + 1):
+            s.add(AuditFile(part_id=f"6{i}", rating_key=f"6{i}", title=f"Big Show - S01E0{i}", status="ok", size=1,
+                            file_path=f"/tv/b{i}.mkv", source_app="sonarr", source_title_id="99",
+                            source_title="Big Show", source_file_id=f"5{i}", source_episodes=json.dumps([i]),
+                            release_name=f"Big.Show.S01E0{i}.1080p.WEB-DL-ADN", release_group="ADN",
+                            foreign=json.dumps({"signals": ["burned-in subtitles"], "languages": []}), **extra))
+
+
+def test_a_show_group_offers_every_action_for_all_its_episodes(db, client):
+    _show(db)
+    decide, _ = _sections(client)
+    assert "All 3:" in decide
+    bar = decide.split("All 3:")[1].split("</div>")[0]
+    for label in ("Fix…", "Replace, keep group…", "Delete &amp; search again", "Delete", "Ignore"):
+        assert label in bar, label
+    assert bar.count('name="part"') >= 3 * 5, "each button carries all three episodes"
+
+
+def test_a_single_episode_has_no_group_bar(db, client):
+    _show(db, n=1)
+    decide, _ = _sections(client)
+    assert "All 1:" not in decide and "All " not in decide.split("What you can do")[1].split("</table>")[0].replace("All files", "")
+
+
+def test_fix_all_lists_every_change_and_then_fixes_every_episode(db, client, monkeypatch):
+    from mediadecay import releases
+    _show(db)
+    queued, blocked = [], []
+    monkeypatch.setattr(releases, "block", lambda *a: blocked.append(a))
+    monkeypatch.setattr(releases, "queue_fix", lambda row, **kw: queued.append(row.part_id) or len(queued))
+    monkeypatch.setattr(releases, "group_counts", lambda *a: {"adn": 3})
+    import threading
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    parts = ["61", "62", "63"]
+
+    page = _post(client, "/audit/releases/fix-all", part=parts).get_data(as_text=True)
+    assert "Fix 3 files" in page and "Big Show - S01E02" in page and "Confirm the fix for 3 files" in page
+    assert queued == [] and blocked == [], "the first page changes nothing"
+
+    _post(client, "/audit/releases/fix-all", part=parts, confirm="1", search_now="1")
+    assert sorted(queued) == parts and len(blocked) == 1, "one block for the group, three replacements"
+
+
+def test_fix_all_can_keep_the_group(db, client, monkeypatch):
+    from mediadecay import releases
+    _show(db)
+    blocked = []
+    monkeypatch.setattr(releases, "block", lambda *a: blocked.append(a))
+    monkeypatch.setattr(releases, "queue_fix", lambda row, **kw: 1)
+    _post(client, "/audit/releases/fix-all", part=["61", "62", "63"], confirm="1", keep_group="1")
+    assert blocked == []
+
+
+def test_ignore_for_all_episodes_at_once(db, client):
+    _show(db)
+    _post(client, "/audit/files/bulk", action="ignore", part=["61", "62", "63"])
+    decide, _ = _sections(client)
+    assert "Big Show" not in decide
+
+
+def test_delete_and_search_again_for_all_runs_in_the_background(db, client, monkeypatch):
+    import threading
+    from mediadecay import releases
+    _show(db)
+    done = []
+    monkeypatch.setattr(releases, "discard", lambda row, refetch=False: done.append((row.part_id, refetch)) or "ok")
+
+    class Now:
+        def __init__(self, target, args=(), kwargs=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(threading, "Thread", Now)
+    _post(client, "/audit/files/bulk", action="redownload", part=["61", "62", "63"])
+    assert sorted(done) == [("61", True), ("62", True), ("63", True)]
+
+
+def test_a_group_of_later_choices_reads_keep_it(db, client):
+    with db.session_scope() as s:
+        rule = AuditRule(scope="library", plex_library="Anime", enabled=True, audio_languages="jpn,eng",
+                         subtitles="when_audio_differs", subtitle_language="eng", subtitle_types="full",
+                         report_second_choice=True)
+        s.add(rule)
+        s.flush()
+        for i in (1, 2):
+            s.add(AuditFile(part_id=f"7{i}", rating_key=f"7{i}", title=f"Dub Show - S01E0{i}",
+                            status="second_choice", note="audio is eng only; the 1st choice, jpn, isn't there",
+                            size=1, rule_id=rule.id, source_app="sonarr", source_title_id="3",
+                            source_title="Dub Show", source_file_id=f"{i}", source_episodes=json.dumps([i])))
+    decide, _ = _sections(client)
+    bar = decide.split("All 2:")[1].split("</div>")[0]
+    assert "Keep it" in bar and "Fix…" in bar and "Delete" not in bar
+
+
+def test_subtitle_searches_for_a_group_move_to_in_progress(db, client, monkeypatch):
+    import threading
+    with db.session_scope() as s:
+        for i in (1, 2):
+            s.add(AuditFile(part_id=f"8{i}", rating_key=f"8{i}", title=f"Quiet - S01E0{i}",
+                            status="subtitles_missing", note="no eng subtitles", size=1, rule_id=1))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    _post(client, "/audit/files/bulk", action="search_subtitles", part=["81", "82"])
+    decide, progress = _sections(client)
+    assert "Quiet" not in decide and "Quiet" in progress and "searching Plex for subtitles" in progress
+
+
+def test_a_language_for_an_avi_is_kept_even_though_it_cannot_be_written(db, client, monkeypatch):
+    import threading
+    import time
+    from mediadecay import tagging
+    from mediadecay.clients import plex as plex_client
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="91", rating_key="91", title="'Allo 'Allo! - S01E07", status="untagged",
+                        note="untagged tracks, can't tell", audio_checked=True, size=1,
+                        audio_detected=json.dumps({"tracks": {"1": None}, "written": []})))
+    stream = types.SimpleNamespace(languageCode="", index=1, id=11, title="", displayTitle="Unknown", channels=2)
+    part = types.SimpleNamespace(file="/tv/allo.avi", audioStreams=lambda: [stream])
+    monkeypatch.setattr(plex_client, "_server", lambda: types.SimpleNamespace(
+        fetchItem=lambda k: types.SimpleNamespace(analyze=lambda: None)))
+    monkeypatch.setattr(audit, "_find_part", lambda v, pid: part)
+    monkeypatch.setattr(audit, "audit_parts", lambda ids: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Now:
+        def __init__(self, target, args=(), kwargs=None, daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(threading, "Thread", Now)
+    assert tagging.write_language("/tv/allo.avi", 1, "eng") is False and not tagging.can_write("/tv/allo.avi")
+
+    _post(client, "/audit/files/audio-language", part="91", language="eng")
+
+    with db.readonly_session() as s:
+        kept = json.loads(s.query(AuditFile).one().audio_detected)
+    assert kept == {"tracks": {"1": "eng"}, "written": []}, "remembered, but not claimed as written"

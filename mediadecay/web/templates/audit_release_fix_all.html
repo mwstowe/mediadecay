@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Fix {{ files }} files — MediaDecay{% endblock %}
+{% block content %}
+<h1>Fix {{ files }} file{{ "s" if files != 1 }}</h1>
+<p><a href="{{ url_for('audit_page') }}#decisions">← Audit</a></p>
+<p style="max-width:60rem;">Nothing changes until you confirm below. For each file, the app is asked for releases and the best one
+that isn't blocked or blocklisted and has the right languages is chosen. <strong>Only then</strong> is the file deleted and that
+release grabbed. If none is found, the file stays and the search is repeated every 7 days. Every change is written to the
+action log.</p>
+
+<form method="post" style="max-width:60rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% for p in parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+  <input type="hidden" name="confirm" value="1">
+
+  {% if groups %}
+  <h3>Release groups</h3>
+  <p>{{ groups | join(", ") }} would be blocked for the title they appear in (a release profile in Sonarr or Radarr, the show's
+  own ignored words in Medusa). Other titles are not affected.</p>
+  <p><label><input type="checkbox" name="keep_group" value="1" {% if keep_group %}checked{% endif %}>
+  Don't block the group{{ "s" if groups | length > 1 }}: only blocklist each release and replace the files</label></p>
+  {% endif %}
+
+  <h3>Each release is blocklisted, and the file replaced</h3>
+  <table>
+    <tr><th>Title</th><th>File</th><th>Release</th><th>Why</th></tr>
+    {% for e in entries %}{% for f in e.files %}
+    <tr>
+      <td>{{ e.title }} <span style="color:#aaa;">({{ e.app }})</span></td>
+      <td style="font-size:0.85rem;">{{ f.title }}</td>
+      <td style="font-size:0.8rem;">{{ f.release_name or "(not recorded)" }}</td>
+      <td style="font-size:0.85rem;">{{ f.signals }}</td>
+    </tr>
+    {% endfor %}{% endfor %}
+  </table>
+
+  <p><label><input type="checkbox" name="search_now" checked> Search for replacements now
+  (otherwise at the next maintenance run)</label></p>
+  <button type="submit" class="btn btn-danger">Confirm the fix for {{ files }} file{{ "s" if files != 1 }}</button>
+  <a href="{{ url_for('audit_page') }}#decisions" class="btn">Cancel</a>
+</form>
+{% endblock %}

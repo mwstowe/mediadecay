@@ -975,9 +975,11 @@ def _load_heard(value) -> tuple[dict, list]:
     return dict(data), []
 
 
-def remember_tagged(part_id, keys, code) -> None:
-    """You set these audio tracks' language: keep it as what was heard and written, so
-    the audit doesn't listen again and write the old language back."""
+def remember_tagged(part_id, keys, code, written_flag=True) -> None:
+    """You set these audio tracks' language: keep it as what was heard (and, with
+    `written_flag`, written into the file), so the audit doesn't listen again, plans with it,
+    and doesn't write the old language back. `written_flag` off: the container can't carry a
+    language (AVI); the audit uses what is kept instead of the file's tag."""
     with session_scope() as s:
         rec = s.query(AuditFile).filter(AuditFile.part_id == str(part_id)).one_or_none()
         if rec is None:
@@ -985,7 +987,7 @@ def remember_tagged(part_id, keys, code) -> None:
         found, written = _load_heard(rec.audio_detected)
         for key in keys:
             found[key] = code
-            if key not in written:
+            if written_flag and key not in written:
                 written.append(key)
         rec.audio_detected = json.dumps({"tracks": found, "written": written}, sort_keys=True)
 
@@ -1676,6 +1678,13 @@ def audit_parts(part_ids) -> "AuditReport":
     finally:
         release_maintenance_lock()
     return report
+
+
+def clear_pending(part_ids):
+    """Nothing came of an action on these files: they are decisions again."""
+    with session_scope() as s:
+        for rec in s.query(AuditFile).filter(AuditFile.part_id.in_([str(p) for p in part_ids])):
+            rec.pending = None
 
 
 def set_pending(part_ids, what, kind="check"):

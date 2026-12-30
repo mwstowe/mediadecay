@@ -255,6 +255,15 @@ library's.
   the Audit page lists the recommended action first. Dolby Vision profile 5: Fix… (a
   playable release keeps HDR), then Transcode; Transcode first once a replacement had
   the same problem, and "Transcode instead" while a fix has found nothing yet.
+- **Decides for a whole show at once**: each group under Decisions (one show, one
+  problem) with more than one file has an **All N** bar with every action all its
+  files offer: Fix… (one page listing every change for all of them, with a box to keep
+  the release group unblocked), Replace keeping the group, Transcode, set the audio,
+  search subtitles, Delete & search again, Delete, and Ignore (Keep it). Deleting and
+  searching run in the background, and the files move to In progress.
+- **Remembers a language an AVI can't carry**: the audio language is written into the
+  file for MKV and MP4. An AVI has no place for it, so MediaDecay keeps your choice
+  (and Plex still shows the track as Unknown); the audit plans with it.
 - **Moves what you acted on to In progress**: after you set a language or ask for a
   transcode, the file waits under In progress until the audit has looked at it again
   (started right away, a couple of minutes later for a file Plex has to re-read) or
@@ -686,7 +695,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.22.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.23.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

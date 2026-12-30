@@ -137,6 +137,51 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   {% endif %}
 {% endmacro %}
 
+{% macro bulk_form(g, action, label, confirm_text=None, accent=False, title="") %}
+  <form method="post" action="{{ url_for('audit_files_bulk') }}" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="{{ action }}">
+    {% for p in g.parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+    <button class="btn btn-sm{% if accent %} btn-accent{% endif %}{% if action == 'discard' %} btn-danger{% endif %}" title="{{ title }}"
+      {% if confirm_text %}onclick="return confirm('{{ confirm_text }}')"{% endif %}>{{ label }}</button>
+  </form>
+{% endmacro %}
+
+{% macro group_actions(g) %}
+  {# the same action for every file of the group: only where each card offers it #}
+  {% set n = g.parts | length %}
+  {% if n > 1 %}
+  <div style="margin-top:0.3rem;font-size:0.8rem;color:#aaa;">All {{ n }}:
+  {% for a in g.common %}
+    {% if a == "fix" or a == "fix_keep_group" %}
+    <form method="post" action="{{ url_for('audit_release_fix_all') }}" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% for p in g.parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+      {% if a == "fix_keep_group" %}<input type="hidden" name="keep_group" value="1">{% endif %}
+      <button class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" title="Lists every change first">{% if a == "fix" %}Fix…{% else %}Replace, keep group…{% endif %}</button>
+    </form>
+    {% elif a == "transcode" %}{{ transcode_form(g.parts, "Transcode", accent=loop.first) }}
+    {% elif a == "set_audio" %}
+    <form method="post" action="{{ url_for('audit_audio_language') }}" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="replace" value="1">
+      {% for p in g.parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
+      <select name="language" required title="What the audio really is: written into each file's only audio track">
+        <option value="">Audio is really…</option>
+        {% for code, name in languages %}<option value="{{ code }}" {% if code == "eng" %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+      <button class="btn btn-sm{% if loop.first %} btn-accent{% endif %}" onclick="return confirm('Write this language into the audio track of {{ n }} file(s)? A file with several audio tracks is left alone.')">Set</button>
+    </form>
+    {% elif a == "search_subtitles" %}{{ bulk_form(g, "search_subtitles", "Search subtitles", accent=loop.first) }}
+    {% elif a == "redownload" %}{{ bulk_form(g, "redownload", "Delete & search again", "Delete " ~ n ~ " file(s) and search again? Nothing is blocked or blocklisted, so the same releases may be chosen again.", title="Nothing is blocked or blocklisted; the same release may come back") }}
+    {% elif a == "discard" %}{{ bulk_form(g, "discard", "Delete", "Delete " ~ n ~ " file(s)? The app won\'t fetch them again.") }}
+    {% elif a == "ignore" %}{{ bulk_form(g, "ignore", "Keep it" if g.keep else "Ignore", "A new finding, a replaced file or a changed rule shows again. Continue for " ~ n ~ " file(s)?") }}
+    {% endif %}
+  {% endfor %}
+  </div>
+  {% endif %}
+{% endmacro %}
+
 <h2 id="decisions" style="margin-top:2rem;">Decisions to make
   <span style="font-size:0.9rem;color:#aaa;">({{ board.decisions | sum(attribute="cards", start=[]) | length }})</span></h2>
 <p style="color:#aaa;max-width:60rem;font-size:0.9rem;">Findings nothing is being done about yet. <strong>Fix…</strong> shows every
@@ -151,7 +196,7 @@ moves down (below) until the audit has looked at it again.</p>
     <td><strong>{{ g.show }}</strong></td>
     <td style="font-size:0.85rem;">{% if g.kind == "release" %}{{ g.problem }}{% else %}{{ problem_text(g.problem) }}{% if g.cards[0].note %}<br><span style="color:#aaa;">{{ g.cards[0].note }}</span>{% endif %}{% endif %}</td>
     <td>{{ g.cards | sum(attribute="files", start=[]) | length if g.kind == "release" else g.cards | length }}</td>
-    <td>{{ group_language_forms(g) }}</td>
+    <td>{{ group_language_forms(g) }}{{ group_actions(g) }}</td>
   </tr>
   <tr><td colspan="4" style="padding-top:0;">
     <details {% if (g.cards | length) == 1 %}open{% endif %}><summary style="font-size:0.85rem;color:#aaa;cursor:pointer;">{{ g.cards | length }} item(s)</summary>

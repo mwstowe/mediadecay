@@ -19,6 +19,11 @@ MKV = (".mkv", ".mka", ".webm")
 MP4 = (".mp4", ".m4v", ".mov")
 
 
+def can_write(path) -> bool:
+    """The container can carry a track language (MKV, MP4). An AVI can't."""
+    return os.path.splitext(path or "")[1].lower() in MKV + MP4
+
+
 def write_language(path, stream_index: int, code: str) -> bool:
     """Set the language of stream `stream_index` (as ffprobe/Plex number it) to `code`
     (ISO 639-2). True when the file was changed."""

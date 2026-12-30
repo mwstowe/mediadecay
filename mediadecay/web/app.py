@@ -823,13 +823,13 @@ def create_app() -> Flask:
         from mediadecay import audit as audit_mod
         from mediadecay import tagging
         from mediadecay.models import ActionLog
-        done = 0
+        done = kept = failed = 0
         for row in _audit_rows(part_ids):
             try:
                 video, part = _plex_part(row)
                 if part is None or not part.file:
                     continue
-                changed = []
+                changed, remembered = [], []
                 streams = part.audioStreams()
                 real = [a for a in streams if not audit_mod._is_commentary(a)]
                 if replace and len(real) != 1:
@@ -844,6 +844,19 @@ def create_app() -> Flask:
                             continue
                         if tagging.write_language(part.file, index, code):
                             changed.append(audit_mod._audio_key(a))
+                        elif not tagging.can_write(part.file):
+                            remembered.append(audit_mod._audio_key(a))  # an AVI can't carry it
+                        else:
+                            failed += 1
+                if remembered:
+                    # The file can't hold the language: keep it here, and the audit plays by it.
+                    audit_mod.remember_tagged(row.part_id, remembered, code, written_flag=False)
+                    kept += 1
+                    with session_scope() as s:
+                        s.add(ActionLog(media_title=row.title, plex_rating_key=row.rating_key,
+                                        action_taken="audit_language_kept",
+                                        details=json.dumps({"file": part.file, "set_by_you": code,
+                                                            "why": "the container can't carry a language tag"})))
                 if changed:
                     audit_mod.remember_tagged(row.part_id, changed, code)
                     done += 1
@@ -858,7 +871,9 @@ def create_app() -> Flask:
                         pass
             except Exception as e:
                 log.warning(f"Setting the audio language of {row.title}: {e}")
-        log.info(f"Audio language {code} written into {done} file(s)")
+        log.info(f"Audio language {code} written into {done} file(s)"
+                 + (f"; kept in MediaDecay for {kept} (a container that can't carry it)" if kept else "")
+                 + (f"; {failed} track(s) could not be written" if failed else ""))
         _audit_again(part_ids, delay=120)
 
     @app.route("/audit/files/audio-language", methods=["POST"])
@@ -876,7 +891,8 @@ def create_app() -> Flask:
         replace = bool(request.form.get("replace"))
         threading.Thread(target=_set_audio_language, args=(parts, code, replace), daemon=True).start()
         flash(f"Writing {LANGUAGES[code]} into the audio of {len(parts)} file(s); "
-              "Plex re-reads each, and the files are audited again a couple of minutes later.", "info")
+              "Plex re-reads each, and the files are audited again a couple of minutes later. "
+              "(An AVI can't carry a language tag: MediaDecay keeps your choice for it instead.)", "info")
         return redirect(url_for("audit_page") + "#in-progress")
 
     @app.route("/audit/files/original-language", methods=["POST"])
@@ -909,13 +925,67 @@ def create_app() -> Flask:
     @login_required
     def audit_search_subtitles(part_id):
         """Search Plex's subtitle service for this file now."""
-        from mediadecay import audit as audit_mod
-        from mediadecay.models import AuditRule
         rows = _audit_rows([part_id])
         if not rows:
             flash("That file is no longer in the audit results.", "error")
             return redirect(url_for("audit_page"))
         row = rows[0]
+        found = _search_subtitles_for(row)
+        if found:
+            _audit_again([part_id], "subtitles added; auditing again")
+        flash(f"{row.title}: " + ("subtitles found and added." if found else "Plex found no suitable subtitles."),
+              "info" if found else "error")
+        return redirect(url_for("audit_page") + "#decisions")
+
+    def _entries_for(parts):
+        """The wrong-release entries (with only the files in `parts`) managed by an app."""
+        out = []
+        for e in releases_mod().wrong_releases():
+            files = [f for f in e["files"] if f["part_id"] in parts]
+            if files and e["app"]:
+                out.append({**e, "files": files})
+        return out
+
+    def releases_mod():
+        from mediadecay import releases
+        return releases
+
+    @app.route("/audit/releases/fix-all", methods=["POST"])
+    @login_required
+    def audit_release_fix_all():
+        """Fix every file of a group of findings at once: a page listing every change
+        first (stage 1), then the same steps as Fix… for each entry (stage 2)."""
+        releases = releases_mod()
+        parts = set(request.form.getlist("part"))
+        entries = _entries_for(parts)
+        if not entries:
+            flash("Those findings are gone, or their files aren't managed by Sonarr, Radarr or Medusa.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        keep_group = bool(request.form.get("keep_group"))
+        if not request.form.get("confirm"):
+            return render_template("audit_release_fix_all.html", entries=entries, parts=sorted(parts),
+                                   keep_group=keep_group,
+                                   files=sum(len(e["files"]) for e in entries),
+                                   groups=sorted({e["group"] for e in entries if e["group"] and not e["block"]}))
+        ids, failed = [], 0
+        for e in entries:
+            try:
+                ids += releases.fix_entry(e, parts=parts, block_group=not keep_group)
+            except Exception as ex:
+                failed += 1
+                log.warning(f"Release fix for {e['title']}: {ex}")
+        text = f"{len(ids)} fix(es) queued" + (f"; {failed} entr{'y' if failed == 1 else 'ies'} failed (see the log)" if failed else "")
+        if request.form.get("search_now") and ids:
+            threading.Thread(target=_run_release_fixes, args=(ids,), daemon=True).start()
+            flash(f"{text}; searching for replacements now.", "info" if not failed else "error")
+        else:
+            flash(f"{text}; replacements are searched at the next maintenance run.", "info" if not failed else "error")
+        return redirect(url_for("audit_page") + "#in-progress")
+
+    def _search_subtitles_for(row) -> bool:
+        """Ask Plex's subtitle service for this file; True when something was added."""
+        from mediadecay import audit as audit_mod
+        from mediadecay.models import AuditRule
         db = get_session()
         try:
             rule = db.get(AuditRule, row.rule_id) if row.rule_id else None
@@ -925,15 +995,74 @@ def create_app() -> Flask:
             db.close()
         try:
             video, _part = _plex_part(row)
-            found = rule is not None and audit_mod._fetch_subtitles(video, part_id, rule)
+            return bool(rule is not None and audit_mod._fetch_subtitles(video, row.part_id, rule))
         except Exception as e:
-            found = False
             log.warning(f"Subtitle search for {row.title}: {e}")
-        if found:
-            _audit_again([part_id], "subtitles added; auditing again")
-        flash(f"{row.title}: " + ("subtitles found and added." if found else "Plex found no suitable subtitles."),
-              "info" if found else "error")
-        return redirect(url_for("audit_page") + "#decisions")
+            return False
+
+    def _bulk_in_background(rows, what, work):
+        """Run work(row) for each row in the background; the rows show as in progress."""
+        from mediadecay import audit as audit_mod
+        ids = [r.part_id for r in rows]
+        audit_mod.set_pending(ids, what)
+
+        def run():
+            again = []
+            for row in rows:
+                try:
+                    if work(row):
+                        again.append(row.part_id)
+                except Exception as e:
+                    log.warning(f"{what}: {row.title}: {e}")
+            if again:
+                _audit_again(again, "auditing again")
+            audit_mod.clear_pending([i for i in ids if i not in again])
+        threading.Thread(target=run, daemon=True).start()
+
+    @app.route("/audit/files/bulk", methods=["POST"])
+    @login_required
+    def audit_files_bulk():
+        """One action for several files at once (a show's group on the Decisions list):
+        ignore, delete, delete and search again, or search for subtitles."""
+        from mediadecay import ignores
+        from mediadecay import releases
+        action = request.form.get("action")
+        rows = _audit_rows(request.form.getlist("part"))
+        back = url_for("audit_page") + "#decisions"
+        if not rows:
+            flash("Those files are no longer in the audit results.", "error")
+            return redirect(back)
+        if action == "ignore":
+            count = 0
+            for row in rows:
+                keys = releases.release_keys(row) or {ignores.status_key(row.status)}
+                if ignores.add(row, keys):
+                    count += 1
+            flash(f"Ignoring the findings of {count} file(s) until a file or its rule changes.", "info")
+            return redirect(back)
+        if action in ("redownload", "discard"):
+            rows = [r for r in rows if _wrong_release(r) and r.source_app]
+            if not rows:
+                flash("Only files with a release finding, managed by Sonarr, Radarr or Medusa, can be "
+                      "deleted here.", "error")
+                return redirect(back)
+            refetch = action == "redownload"
+
+            def work(row):
+                done = releases.discard(row, refetch=refetch)
+                log.info(f"{row.title}: {done}")
+                return False
+            _bulk_in_background(rows, "deleting the file and searching again" if refetch else "deleting the file", work)
+            flash(f"{'Deleting and searching again for' if refetch else 'Deleting'} {len(rows)} file(s) in the "
+                  "background.", "info")
+            return redirect(url_for("audit_page") + "#in-progress")
+        if action == "search_subtitles":
+            rows = [r for r in rows if r.status == "subtitles_missing"]
+            _bulk_in_background(rows, "searching Plex for subtitles", _search_subtitles_for)
+            flash(f"Searching Plex for subtitles for {len(rows)} file(s) in the background.", "info")
+            return redirect(url_for("audit_page") + "#in-progress")
+        flash("Unknown action.", "error")
+        return redirect(back)
 
     @app.route("/audit/files/transcode", methods=["POST"])
     @login_required

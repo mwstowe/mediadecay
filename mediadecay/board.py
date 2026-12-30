@@ -153,7 +153,10 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
             actions = _release_actions(parts["decide"][0], {**e, "files": parts["decide"]})
             decisions.append({**e, "kind": "release", "files": parts["decide"],
                               "problem": parts["decide"][0]["signals"],
-                              "actions": actions, "recommended": recommended(actions)})
+                              "actions": actions, "recommended": recommended(actions),
+                              # what each file could be offered alone: the group's bar acts on every file
+                              "bulk": _release_actions(parts["decide"][0],
+                                                       {**e, "files": parts["decide"][:1]})})
         for f in parts["progress"]:
             fix, acted = f.get("fix"), f["acted"]
             active = fix if fix is not None and fix.state in ACTIVE else None
@@ -221,8 +224,24 @@ def _show(card) -> str:
     return head if sep and tail[:2].isdigit() else title
 
 
+def _card_parts(card) -> list[str]:
+    if card.get("kind") == "release":
+        return [f["part_id"] for f in card.get("files", [])]
+    return [card["part_id"]] if card.get("part_id") else []
+
+
+def _card_statuses(card) -> set:
+    if card.get("kind") == "release":
+        return {f.get("status") for f in card.get("files", [])}
+    row = card.get("row")
+    return {getattr(row, "status", None)}
+
+
 def grouped(cards) -> list[dict]:
-    """Cards of the same show and problem together: {"show", "problem", "cards"}."""
+    """Cards of the same show and problem together: {"show", "problem", "cards"}, plus
+    what you can do for all of them at once: "parts" (every file's part id), "common"
+    (the actions every card offers, in the first card's order) and "keep" (every file is
+    a later-choice audio finding, where Ignore reads "Keep it")."""
     groups, by_key = [], {}
     for c in cards:
         key = (_show(c), c.get("kind"), c.get("problem"))
@@ -230,6 +249,14 @@ def grouped(cards) -> list[dict]:
             by_key[key] = {"show": key[0], "kind": key[1], "problem": key[2], "cards": []}
             groups.append(by_key[key])
         by_key[key]["cards"].append(c)
+    for g in groups:
+        g["parts"] = [p for c in g["cards"] for p in _card_parts(c)]
+        common = None
+        for c in g["cards"]:
+            acts = list(c.get("bulk") or c.get("actions") or [])
+            common = acts if common is None else [a for a in common if a in acts]
+        g["common"] = common or []
+        g["keep"] = all(_card_statuses(c) == {"second_choice"} for c in g["cards"])
     return groups
 
 
