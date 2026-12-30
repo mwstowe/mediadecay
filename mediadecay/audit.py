@@ -67,7 +67,7 @@ OCR_PER_RUN = 100
 # Library files looked at for fixes (the title tag, FLAC, .m2ts: fixes.py), and the slow
 # rewrites among them (a FLAC conversion or a remux), per run.
 TIDY_PER_RUN = 200
-HEAVY_TIDY_PER_RUN = 5
+HEAVY_TIDY_PER_RUN = 20
 # Disc images (.iso) extracted in the library, per run: each takes an hour or more.
 DISC_PER_RUN = 1
 
@@ -517,6 +517,7 @@ class AuditReport:
     auto_fixes: list = field(default_factory=list)       # (title, group or file, files), this run
     subtitles_added: list = field(default_factory=list)  # titles
     searches: int = 0
+    scan_libraries: set = field(default_factory=set)     # Plex libraries to scan: files were renamed
     gone: int = 0                                        # results dropped: files left Plex
     line_reads: int = 0
     detections: int = 0
@@ -679,7 +680,7 @@ def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
     report.tidy_visits += 1
     heavy_ok = report.heavy_tidied < HEAVY_TIDY_PER_RUN
     source = None
-    if part.file.lower().endswith(".m2ts") and sources is not None:
+    if file_fixes.renames_file(part.file) and sources is not None:
         try:
             source = sources.of(part.file)  # before the file gets another name
         except Exception as e:
@@ -702,6 +703,10 @@ def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
                     releases.rescan(source)
                 except Exception as e:
                     report.errors.append(f"{title}: could not tell {source.get('app')} about the new file: {e}")
+            elif done.path_changed:  # no app manages it: Plex finds the new name by scanning
+                library = getattr(video, "librarySectionTitle", None)
+                if library:
+                    report.scan_libraries.add(library)
     return done
 
 
@@ -1600,6 +1605,13 @@ def run_audit(dry_run: bool = False, full: bool = False) -> AuditReport:
             report.gone = forget_gone(files, covered, {r.id for r in rules})
     except Exception as e:
         report.errors.append(f"Audit stopped: {e}")
+
+    if report.scan_libraries and not dry_run:
+        for library in sorted(report.scan_libraries):
+            try:
+                plex.scan_library(library)  # files got a new name (.mkv): Plex looks again
+            except Exception as e:
+                report.errors.append(f"Plex library {library} not scanned after the remux: {e}")
 
     with readonly_session() as s:
         report.open_problems = s.query(AuditFile).filter(AuditFile.status.in_(ATTENTION)).count()

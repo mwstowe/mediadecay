@@ -460,7 +460,7 @@ def run_intake(path, category=None, dry_run=False, disc_title=None, import_after
         for video in _tidyable(path, category):
             if video in sample_paths or not os.path.exists(video):
                 continue
-            done = fixes.tidy(video, dry_run=dry_run, only={"strip_tags", "flac_to_ac3", "m2ts_to_mkv"})
+            done = fixes.tidy(video, dry_run=dry_run, only={"strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv"})
             result.actions += [f"{os.path.basename(video)}: {a}" for a in done.actions]
             result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
     if not result.rejected:

@@ -154,7 +154,7 @@ library's.
   - **A file players can't play** (Dolby Vision profile 5): replace it only, or also
     transcode it when no playable release is found (off by default).
 - **Apply the post-processing fixes** to the rule's files (title tags, FLAC to AC-3,
-  `.m2ts` to MKV, disc images; on by default; which fixes exist is set on the
+  `.m2ts` and AVI/MPEG/TS to MKV, disc images; on by default; which fixes exist is set on the
   Post-processing page).
 - **Picture subtitles**: copy PGS tracks to SRT files never (default), when they're
   wanted, or always.
@@ -284,7 +284,7 @@ Each kind of check is done once per file and kept, so nights after the first are
 quick; a file is checked again when it changes (a different size). Per night: 100
 untagged files and 600 tagged tracks listened to, 200 files' subtitle lines counted,
 100 files' pictures read, 20 picture subtitle tracks copied to text, 50 subtitle
-searches, 200 files looked at for fixes (5 slow rewrites), 1 disc image extracted and 1
+searches, 200 files looked at for fixes (20 slow rewrites), 1 disc image extracted and 1
 file transcoded; the rest wait for the next night. Deleting an audit rule
 clears its findings but keeps what was measured about each file, so a rule covering
 the files later doesn't measure them again.
@@ -368,6 +368,11 @@ checks are the audit's, so a file is judged the same on arrival as later:
     are reduced to 5.1), and everything else in the file is copied unchanged;
   - an `.m2ts` file (a raw Blu-ray stream) is remuxed to MKV with mkvmerge, nothing
     re-encoded;
+  - an AVI, DIVX, MPEG or TS file is remuxed to MKV the same way (`legacy_to_mkv`):
+    lossless, so it is refused unless the video and audio codecs come out exactly as they
+    went in. An AVI can't carry a language tag; an MKV can, so "Set" writes it into the
+    file and Plex shows it. Plex is asked to scan the library once after the run, for
+    files no app manages (Sonarr, Radarr and Medusa are asked to rescan their own);
   - an MP4 that doesn't open is rewritten to repair its header, before the checks.
   Every rewrite goes to a temporary file, is verified (reads, same length, same number
   of video, audio and subtitle tracks, decodes at the end) and only then swapped in. If
@@ -382,7 +387,7 @@ checks are the audit's, so a file is judged the same on arrival as later:
   The MKV is named for the disc and its quality (`Film (2015) Remux-2160p.mkv`). TV discs
   are only extracted when you give the title with `--disc-title`. The disc goes to the
   holding folder afterwards.
-- **Held originals.** A file whose content was replaced (FLAC, `.m2ts`) is moved to a
+- **Held originals.** A file whose content was replaced (FLAC, `.m2ts`, AVI) is moved to a
   holding folder outside the libraries for `holding_days` (7), then purged by the
   nightly run. The Audit page lists them with a **Restore** button, which puts the
   original back and holds the file that replaced it.
@@ -559,6 +564,7 @@ intake:                  # all optional; the defaults are shown
     strip_tags: true     # clear the title (and an MP4's comment)
     flac_to_ac3: true
     m2ts_to_mkv: true
+    legacy_to_mkv: true  # AVI, DIVX, MPEG, TS to MKV; refused unless the codecs stay the same
     repair_mp4: true
     extract_discs: true  # disc images (.iso, BDMV, VIDEO_TS) to MKV, with MakeMKV
   staging_dir: /data/mediadecay-staging   # where a disc's MKV is made; default: "staging" next to the database
@@ -695,7 +701,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.23.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.24.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

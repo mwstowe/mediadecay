@@ -7,6 +7,9 @@ library, so a file is tidied the same way on arrival and later:
   copied), because FLAC is decoded on one thread and many players struggle with it;
 - m2ts_to_mkv: remux a raw Blu-ray stream into MKV with mkvmerge (nothing is
   re-encoded);
+- legacy_to_mkv: the same for AVI, DIVX, MPEG and TS files, so a track's language can be
+  written into the file and chapters, subtitles and several audio tracks fit; refused
+  unless the video and audio codecs come out exactly as they went in;
 - repair_mp4: rewrite an MP4 that doesn't read;
 - extract_discs: make an MKV from a disc image (discs.py).
 
@@ -27,9 +30,17 @@ from mediadecay import config as _config
 
 log = logging.getLogger(__name__)
 
-FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "repair_mp4", "extract_discs")
+FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "repair_mp4", "extract_discs")
 # What the audit applies to the files in the library (the MP4 repair only matters on arrival).
-LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "extract_discs")
+LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
+LEGACY_EXT = (".avi", ".divx", ".mpg", ".mpeg", ".ts")
+# Fixes that give a file another name.
+RENAMING_EXT = LEGACY_EXT + (".m2ts",)
+
+
+def renames_file(path) -> bool:
+    """The remux fixes would give this file a new name (.mkv)."""
+    return os.path.splitext(path or "")[1].lower() in RENAMING_EXT
 AC3_BITRATE = {"stereo": "192k", "surround": "448k"}
 LENGTH_TOLERANCE = 0.01   # of the length, at least two seconds
 REWRITE_TIMEOUT = 4 * 3600
@@ -218,11 +229,33 @@ def flac_to_ac3(path, info, dry_run=False) -> str | None:
         _cleanup(tmp)
 
 
+def _codecs(info) -> list:
+    """(type, codec) of every video, audio and subtitle stream, sorted."""
+    return sorted((s.get("codec_type"), (s.get("codec_name") or "").lower())
+                  for s in info.get("streams", [])
+                  if s.get("codec_type") in ("video", "audio", "subtitle")
+                  and not (s.get("disposition") or {}).get("attached_pic"))
+
+
 def m2ts_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
     """Remux a raw Blu-ray stream (.m2ts) into MKV, nothing re-encoded. Returns
     (what was done, the new path), or None."""
     if os.path.splitext(path)[1].lower() != ".m2ts":
         return None
+    return _remux_to_mkv(path, info, dry_run)
+
+
+def legacy_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
+    """Remux an AVI, DIVX, MPEG or TS file into MKV, nothing re-encoded: the result must
+    have the very codecs the source had, or it isn't used. Returns (what was done, the
+    new path), or None."""
+    if os.path.splitext(path)[1].lower() not in LEGACY_EXT:
+        return None
+    return _remux_to_mkv(path, info, dry_run, same_codecs=True)
+
+
+def _remux_to_mkv(path, info, dry_run=False, same_codecs=False) -> tuple[str, str] | None:
+    ext = os.path.splitext(path)[1].lower()
     new = os.path.splitext(path)[0] + ".mkv"
     if os.path.exists(new):
         return None
@@ -238,10 +271,14 @@ def m2ts_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
             log.info(f"Remux of {path} failed: {(r.stdout or r.stderr or '').strip()[-200:]}")
             return None
         problem = _verify(info, tmp)
+        if not problem and same_codecs and info is not None:
+            after = _probe(tmp) or {}
+            if _codecs(info) != _codecs(after):
+                problem = f"its codecs changed ({_codecs(info)} to {_codecs(after)})"
         if problem:
             log.info(f"Remux of {path} not used: {problem}")
             return None
-        _swap(path, tmp, new_path=new, reason="remuxed from .m2ts to MKV")
+        _swap(path, tmp, new_path=new, reason=f"remuxed from {ext} to MKV")
         return "remuxed to MKV", new
     finally:
         _cleanup(tmp)
@@ -271,6 +308,8 @@ def needs_heavy(path, info=None) -> bool:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".m2ts":
         return enabled("m2ts_to_mkv")
+    if ext in LEGACY_EXT:
+        return enabled("legacy_to_mkv")
     if ext in (".mkv", ".mp4", ".m4v") and enabled("flac_to_ac3"):
         info = info or _probe(path) or {}
         return any((s.get("codec_name") or "").lower() == "flac" for s in info.get("streams", [])
@@ -306,7 +345,8 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
                 result.size_changed = True
                 if not dry_run:
                     info = _probe(path) or info
-        heavy = (wanted("flac_to_ac3") or wanted("m2ts_to_mkv")) and needs_heavy(path, info)
+        heavy = (wanted("flac_to_ac3") or wanted("m2ts_to_mkv") or wanted("legacy_to_mkv")) \
+            and needs_heavy(path, info)
         if heavy and not allow_heavy:
             result.deferred = True
         if wanted("flac_to_ac3") and not result.deferred:
@@ -316,13 +356,16 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
                 result.audio_changed = True
                 if not dry_run:
                     info = _probe(path) or info
-        if wanted("m2ts_to_mkv") and not result.deferred:
-            done = m2ts_to_mkv(path, info, dry_run)
+        for name, remux in (("m2ts_to_mkv", m2ts_to_mkv), ("legacy_to_mkv", legacy_to_mkv)):
+            if not wanted(name) or result.deferred:
+                continue
+            done = remux(path, info, dry_run)
             if done:
                 result.actions.append(done[0])
                 result.path_changed = result.audio_changed = True
                 if not dry_run:
                     result.path = done[1]
+                break
     except Exception as e:  # a fix must never break an import or an audit
         log.warning(f"Could not tidy {path}: {e}")
         result.blocked.append(str(e))

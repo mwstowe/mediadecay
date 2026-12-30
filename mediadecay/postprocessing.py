@@ -28,6 +28,8 @@ FIXES = {
     "strip_tags": ("Clear title tags", "the MKV segment title, an MP4's title and comment"),
     "flac_to_ac3": ("FLAC to AC-3", "FLAC audio becomes AC-3; the original is held"),
     "m2ts_to_mkv": (".m2ts to MKV", "a raw Blu-ray stream is remuxed, nothing re-encoded; the original is held"),
+    "legacy_to_mkv": ("AVI, MPEG and TS to MKV", "remuxed into MKV, nothing re-encoded (refused unless the codecs "
+                      "stay the same); the original is held"),
     "repair_mp4": ("Repair MP4", "an MP4 that doesn't read is rewritten (new downloads only)"),
     "extract_discs": ("Extract discs", "an .iso, BDMV or VIDEO_TS becomes an MKV, with MakeMKV"),
 }

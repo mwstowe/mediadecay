@@ -183,3 +183,54 @@ def test_the_holding_folder_defaults_next_to_the_database(db):
     config.get_config().pop("intake", None)
     assert holding.holding_dir().endswith("holding") and holding.days() == 7
     assert json.dumps(holding.entries()) == "[]"
+
+
+def make_avi(path, video="mpeg4", audio="mp2"):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x120:rate=10",
+           "-f", "lavfi", "-i", "sine=duration=4:sample_rate=44100", "-c:v", video, "-c:a", audio, str(path)]
+    subprocess.run(cmd, check=True)
+    return str(path)
+
+
+def test_an_avi_is_remuxed_to_mkv_with_the_same_codecs_and_the_original_held(cfg, tmp_path):
+    path = make_avi(tmp_path / "Show - 1x01.avi")
+    before = (codecs(path, "video"), codecs(path, "audio"))
+
+    done = fixes.tidy(path)
+
+    new = str(tmp_path / "Show - 1x01.mkv")
+    assert done.actions == ["remuxed to MKV"] and done.path == new and done.path_changed
+    assert os.path.exists(new) and not os.path.exists(path)
+    assert (codecs(new, "video"), codecs(new, "audio")) == before == (["mpeg4"], ["mp2"]), "nothing re-encoded"
+    (held,) = holding.entries()
+    assert held["replaced_by"] == new
+
+
+def test_a_remux_that_would_change_a_codec_is_not_used(cfg, tmp_path, monkeypatch):
+    path = make_avi(tmp_path / "a.avi")
+    real = fixes._codecs
+    calls = []
+
+    def codecs_changing(info):
+        calls.append(1)
+        out = real(info)
+        return out if len(calls) == 1 else out + [("audio", "ac3")]
+    monkeypatch.setattr(fixes, "_codecs", codecs_changing)
+
+    done = fixes.tidy(path)
+
+    assert done.actions == [] and os.path.exists(path) and not os.path.exists(str(tmp_path / "a.mkv"))
+    assert holding.entries() == [], "the original stays where it was"
+    assert [f for f in os.listdir(tmp_path) if f.startswith(".mediadecay")] == [], "no half-made file left"
+
+
+def test_the_legacy_remux_can_be_switched_off(cfg, tmp_path):
+    cfg["fixes"] = {"legacy_to_mkv": False}
+    path = make_avi(tmp_path / "a.avi")
+    assert fixes.tidy(path).actions == [] and os.path.exists(path)
+
+
+def test_an_mpeg_ts_file_is_remuxed_too(cfg, tmp_path):
+    path = make(tmp_path / "Show.ts", audio="ac3", container="mpegts")
+    done = fixes.tidy(path)
+    assert done.actions == ["remuxed to MKV"] and os.path.exists(str(tmp_path / "Show.mkv"))
