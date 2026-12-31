@@ -17,6 +17,7 @@ from mediadecay import languages
 from mediadecay.config import get_config
 from mediadecay.db import session_scope
 from mediadecay.models import OriginalLanguage
+from mediadecay.models import utcnow_naive as _utcnow_naive
 
 log = logging.getLogger(__name__)
 
@@ -24,10 +25,6 @@ TMDB_URL = "https://api.themoviedb.org/3"
 TMDB_PER_RUN = 50
 TMDB_KEEP = timedelta(days=30)
 TMDB_RETRY_UNKNOWN = timedelta(days=7)
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _imdb(value) -> str | None:
@@ -267,7 +264,6 @@ def manual_language(rating_key) -> str | None:
 def set_manual(rating_key, code):
     """Set (or, with no code, clear) the original language of a Plex movie or show by hand;
     it wins over Radarr, Sonarr, Medusa and TMDB."""
-    from datetime import datetime, timezone
     from mediadecay.db import session_scope
     from mediadecay.models import OriginalLanguage
     with session_scope() as s:

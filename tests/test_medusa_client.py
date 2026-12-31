@@ -104,10 +104,35 @@ def test_get_episodes_reads_every_page(monkeypatch):
         pages.append((page, kw["params"].get("season")))
         n = 1000 if page < 3 else 7
         return SimpleNamespace(status_code=200, raise_for_status=lambda: None, text="",
-                               json=lambda: [{"page": page}] * n)
+                               json=lambda: [{"slug": f"s{page}e{i}"} for i in range(n)])
     monkeypatch.setattr(medusa, "_base", lambda: ("https://m", {}, True))
     monkeypatch.setattr(medusa, "_request_with_retry", lambda method, url, **kw: get(url, **kw))
 
     eps = medusa.get_episodes("tvdb71256", season=31)
 
     assert len(eps) == 2007 and pages == [(1, 31), (2, 31), (3, 31)]
+
+
+def test_get_episodes_stops_when_medusa_ignores_the_page(monkeypatch):
+    calls = []
+
+    def get(url, **kw):
+        calls.append(kw["params"]["page"])
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, text="",
+                               json=lambda: [{"slug": f"s01e{i:04d}"} for i in range(1000)])  # the same page, always
+    monkeypatch.setattr(medusa, "_base", lambda: ("https://m", {}, True))
+    monkeypatch.setattr(medusa, "_request_with_retry", lambda method, url, **kw: get(url, **kw))
+
+    eps = medusa.get_episodes("tvdb1")
+
+    assert len(eps) == 1000 and calls == [1, 2], "the repeat is noticed, not fetched 50 times"
+
+
+def test_the_databases_are_found_in_a_folder_with_odd_characters(tmp_path, monkeypatch):
+    odd = tmp_path / "med?usa #1 %20"
+    odd.mkdir()
+    _medusa_dbs(odd)
+    monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {"data_dir": str(odd)}})
+
+    assert len(medusa.snatches()) == 4, "the snatches, not the other actions"
+    assert medusa.block_release("tvdb339278", 1, 1, "[finFAGs] Pop Team Epic - 01 (1920x1080 WEB AAC) [A0176128]") == 1

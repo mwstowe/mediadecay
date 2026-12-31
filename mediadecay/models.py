@@ -10,6 +10,11 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
+def utcnow_naive() -> datetime:
+    """Now in UTC without a time zone: how the database stores times."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class Rule(Base):
     __tablename__ = "rules"
 

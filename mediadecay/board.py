@@ -14,17 +14,15 @@ first is the recommended one.
   audit shows here (not as a decision) until the next audit checks the new file.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+
+from mediadecay.models import utcnow_naive as _now
 
 FIXED_DAYS = 14
 ACTIVE = ("queued", "waiting", "grabbed", "searching")
 PENDING_DAYS = 3  # an action on this page the audit never got back to: a decision again
 TRANSCODE_PENDING_DAYS = 30  # a transcode waits its turn (one a night), but not forever
 NOT_REMEDIES = ("ignore",)
-
-
-def _now():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def progress_text(fix) -> str:
@@ -185,7 +183,7 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
         if part_id in seen or ignores.status_key(row.status) in ignored.get(part_id, set()):
             continue
         fix = fixes_by_part.get(part_id)
-        acted = pending(getattr(row, "pending", None), now)
+        acted = pending(row.pending, now)
         if acted is not None:
             in_progress.append({"kind": "file", "title": row.title, "file": row.title, "part_id": part_id,
                                 "app": row.source_app, "problem": row.status, "note": row.note,

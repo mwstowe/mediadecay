@@ -154,7 +154,7 @@ def _walk(folder):
 
 def is_disc_folder(folder) -> bool:
     """A Blu-ray or DVD folder (BDMV, VIDEO_TS): its many small clips are not samples."""
-    for root, dirs, _names in os.walk(folder):
+    for _root, dirs, _names in os.walk(folder):
         if any(d.upper() in ("BDMV", "VIDEO_TS") for d in dirs):
             return True
     return False

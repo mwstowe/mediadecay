@@ -72,17 +72,22 @@ def _probe_available() -> bool:
         return False
 
 
-def command(src, out) -> list:
+def command(src, out, info=None) -> list:
     vf = ("libplacebo=w=1920:h=1080:force_original_aspect_ratio=decrease:apply_dolbyvision=1:"
           "tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
           "range=tv:format=yuv420p")
+    texts = []  # mov_text (MP4) can't go into MKV as it is: text, so SRT loses nothing
+    subs = [s for s in (info or {}).get("streams", []) if s.get("codec_type") == "subtitle"]
+    for i, s in enumerate(subs):
+        if (s.get("codec_name") or "").lower() == "mov_text":
+            texts += [f"-c:s:{i}", "srt"]
     return ["nice", "-n", "19", "ionice", "-c", "3",
             "ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y", "-init_hw_device", "vulkan",
             "-i", src, "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
             "-map_metadata", "0", "-map_chapters", "0",
             "-c", "copy", "-c:v:0", "libx264", "-preset", "slow", "-crf", str(CRF),
             "-vf", vf, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-max_muxing_queue_size", "4096", out]
+            "-max_muxing_queue_size", "4096", *texts, out]
 
 
 def _identity(path):
@@ -111,7 +116,7 @@ def dovi_to_sdr(path, dry_run=False) -> tuple[bool, str]:
     tmp = fixes._temp(path, ".mkv")
     try:
         try:
-            r = subprocess.run(command(path, tmp), capture_output=True, text=True, timeout=TIMEOUT,
+            r = subprocess.run(command(path, tmp, info), capture_output=True, text=True, timeout=TIMEOUT,
                                env=_env(), check=False)
         except OSError as e:  # nice, ionice or ffmpeg missing
             return False, f"could not start ffmpeg: {e}"
@@ -186,7 +191,7 @@ def _failed_recently(row, now) -> bool:
 def requested(row) -> bool:
     """You asked for this file to be transcoded (Transcode on the Audit page)."""
     try:
-        return (json.loads(getattr(row, "pending", None) or "null") or {}).get("kind") == "transcode"
+        return (json.loads(row.pending or "null") or {}).get("kind") == "transcode"
     except (ValueError, AttributeError):
         return False
 

@@ -299,7 +299,8 @@ audited and then deleted the same night): the audit, on files that are new or ch
 whose rule changed, or that are due a step, then the release fixes, then the import
 leftovers; a transcode, if one is due, is started in the background afterwards. The
 **Maintenance** page runs the parts separately (see Manual Maintenance): the removal
-rules alone, the audit alone (**Preview audit** changes nothing; tick **Include files
+rules alone (nothing after the audit runs either: no release fixes, leftovers
+check or transcode), the audit alone (**Preview audit** changes nothing; tick **Include files
 already audited** for a full audit of every covered file), or everything. No audit
 ever resets tracks a user already has.
 
@@ -446,8 +447,8 @@ nothing is held automatically (a hold would delete it), so such items stay liste
 import is asked for once; if the item is still there, it is listed, not asked again.
 
 Listed items have **Import** (when the app can take them) and **Hold** buttons. Nothing
-is touched while the app has the item in its queue, and a folder whose app can't be
-reached is skipped that night. Set the folders (`intake.import_dirs`) and what is
+is touched while Sonarr or Radarr has the item in its queue (every page of it; Medusa
+has none to ask), and a folder whose app can't be reached is skipped that night. Set the folders (`intake.import_dirs`) and what is
 automatic (`intake.leftovers`) on the Post-processing page. Besides the nightly run,
 an app's folder is checked each time one of its downloads goes through
 `mediadecay-intake` (in the background, so the downloader isn't kept waiting;
@@ -484,7 +485,9 @@ medusa:
   url: https://127.0.0.1:8081
   api_key: "YOUR_KEY"
   # Optional: Medusa's --datadir, so a replaced file's exact release is recorded as
-  # failed (failed.db) and not fetched again. MediaDecay must be able to write there.
+  # failed (failed.db) and not fetched again. MediaDecay must be able to write there, and
+  # create SQLite's journal file beside failed.db: run it as Medusa's user (or in its group
+  # with a group-writable folder), or a write cut short can leave a journal Medusa can't use.
   data_dir: /var/lib/medusa
 
 ombi:

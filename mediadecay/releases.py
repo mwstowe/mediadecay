@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import requests
 from sqlalchemy import func, select
@@ -18,6 +18,7 @@ from mediadecay import languages
 from mediadecay.clients import arr, medusa
 from mediadecay.db import readonly_session, session_scope
 from mediadecay.models import ActionLog, ReleaseBlock, ReleaseFix
+from mediadecay.models import utcnow_naive as _utcnow_naive
 
 log = logging.getLogger(__name__)
 
@@ -35,10 +36,6 @@ _UPGRADE_REJECTIONS = ("upgrade", "cutoff", "existing file", "on disk", "equal o
 HARDSUB = re.compile(r"(?<![a-z])(hc|hardsubs?|hardsubbed|hardcoded)(?![a-z])", re.I)
 MARKERS = re.compile(r"(?<![a-z])(adn|vostfr|vff|vfq|vfi|truefrench|french|subfrench|"
                      r"german|ger|ita|spa|castellano|latino|dublado|legendado)(?![a-z])", re.I)
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def market_markers(release_name) -> list[str]:

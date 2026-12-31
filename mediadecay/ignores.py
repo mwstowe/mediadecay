@@ -19,9 +19,9 @@ from mediadecay.models import ActionLog, AuditIgnore
 
 log = logging.getLogger(__name__)
 
-# Statuses that are findings (audit.ATTENTION, without the import cycle).
-_FINDING_STATUSES = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown",
-                     "broken", "disc_image", "disc_choice", "second_choice")
+# Statuses that are findings: what needs attention (audit.ATTENTION is this).
+FINDING_STATUSES = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown",
+                    "broken", "disc_image", "disc_choice", "second_choice")
 
 
 def status_key(status: str) -> str:
@@ -42,7 +42,7 @@ def signals_of(row) -> list[str]:
 def keys_of(row) -> set[str]:
     """Every finding an AuditFile row has now."""
     keys = {signal_key(s) for s in signals_of(row)}
-    if row.status in _FINDING_STATUSES:
+    if row.status in FINDING_STATUSES:
         keys.add(status_key(row.status))
     return keys
 

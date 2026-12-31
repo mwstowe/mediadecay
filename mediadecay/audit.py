@@ -13,7 +13,7 @@ import statistics
 import subprocess
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from plexapi.exceptions import NotFound
@@ -31,6 +31,7 @@ from mediadecay.releases import Sources
 from mediadecay import renames
 from mediadecay.db import readonly_session, session_scope
 from mediadecay.models import ActionLog, AuditFile, AuditRule, AuditSelection, ReleaseFix
+from mediadecay.models import utcnow_naive as _utcnow_naive
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +47,7 @@ PGS_MODES = ("off", "when_wanted", "always")
 # PGS tracks turned into SRT files (pgs.convert, ~15 s to a few minutes each), per run.
 PGS_PER_RUN = 20
 # Statuses that need attention, for the Audit page and the nightly email.
-ATTENTION = ("wrong_audio", "subtitles_missing", "untagged", "original_unknown", "broken",
-             "disc_image", "disc_choice", "second_choice")
+ATTENTION = ignores.FINDING_STATUSES
 MAX_AUDIO_CHOICES = 3
 MAX_KINDS = len(KINDS)
 # A track labelled forced counts as full when it has at least this many lines per
@@ -198,7 +198,7 @@ def second_choice_note(plan, rule, original=None) -> str | None:
         return None
     wanted = _wanted_audio(rule, original)
     have = norm_lang(plan.audio.languageCode)
-    for rank, (label, langs) in enumerate(wanted):
+    for rank, (_label, langs) in enumerate(wanted):
         if have in langs:
             if rank == 0:
                 return None
@@ -539,10 +539,6 @@ class AuditReport:
     def has_news(self) -> bool:
         return bool(self.attention or self.selections or self.subtitles_added or self.errors
                     or self.foreign or self.renamed or self.tidied or self.pgs_converted)
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _snapshot(row) -> SimpleNamespace:
@@ -1011,7 +1007,7 @@ def remember_tagged(part_id, keys, code, written_flag=True) -> None:
 
 def _pending_kind(row) -> str | None:
     try:
-        return (json.loads(getattr(row, "pending", None) or "null") or {}).get("kind")
+        return (json.loads(row.pending or "null") or {}).get("kind")
     except (ValueError, AttributeError):
         return None
 

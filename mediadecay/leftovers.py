@@ -16,8 +16,9 @@ folder is judged with what its app knows:
 
 A name the app can't read is matched against the app's own grab history (the exact
 release name, or its CRC tag and group), so a renamed or abbreviated release is still
-known. Nothing is touched while the app has the item in its queue, and a folder whose
-app can't be reached is skipped entirely. Per kind, `leftovers.<kind>` is "auto" or
+known. Nothing is touched while Sonarr or Radarr has the item in its queue (Medusa has no
+queue to ask: an episode Snatched for exactly this release counts as an import), and a
+folder whose app can't be reached is skipped entirely. Per kind, `leftovers.<kind>` is "auto" or
 "list" (unknown is always listed). Settings: `intake.import_dirs` and
 `intake.leftovers` (Post-processing page).
 """
@@ -28,14 +29,13 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
 from mediadecay import config as _config
+from mediadecay.models import utcnow_naive as _utcnow
 
 log = logging.getLogger(__name__)
 
 APPS = ("sonarr", "radarr", "medusa")
-KINDS = ("import", "have", "unwanted", "empty", "junk", "unknown")
 MODES = ("auto", "list")
 DEFAULTS = {"age_hours": 6, "import": "auto", "have": "auto", "unwanted": "list",
             "empty": "auto", "junk": "auto",
@@ -187,15 +187,24 @@ def items(folder, age_hours, now=None) -> list[str]:
 
 # --- Sonarr and Radarr ---
 
+QUEUE_PAGE = 500
+
+
 def _queue_names(app) -> set:
+    """Names of everything in the app's download queue (every page)."""
     from mediadecay.clients import arr
-    params = {"pageSize": 500}
-    params["includeUnknownSeriesItems" if app == "sonarr" else "includeUnknownMovieItems"] = "true"
-    data = arr._call(app, "get", "queue", params=params) or {}
-    names = set()
-    for r in data.get("records", []):
-        names.add(_norm(os.path.basename((r.get("outputPath") or "").rstrip("/"))))
-        names.add(_norm(r.get("title")))
+    names, page = set(), 1
+    while True:
+        params = {"pageSize": QUEUE_PAGE, "page": page}
+        params["includeUnknownSeriesItems" if app == "sonarr" else "includeUnknownMovieItems"] = "true"
+        data = arr._call(app, "get", "queue", params=params) or {}
+        records = data.get("records", [])
+        for r in records:
+            names.add(_norm(os.path.basename((r.get("outputPath") or "").rstrip("/"))))
+            names.add(_norm(r.get("title")))
+        if not records or page * QUEUE_PAGE >= data.get("totalRecords", len(records)) or page >= 20:
+            break
+        page += 1
     names.discard("")
     return names
 
@@ -334,16 +343,8 @@ def _import_arr(lo: Leftover) -> str:
 
 def _medusa_snatches() -> list[tuple]:
     """(resource, indexer, showid, season, episode, date) of Medusa's snatches (main.db)."""
-    data_dir = (_config.get_config().get("medusa") or {}).get("data_dir")
-    if not data_dir:
-        return []
-    import sqlite3
-    con = sqlite3.connect(f"file:{os.path.join(data_dir, 'main.db')}?mode=ro", uri=True, timeout=30)
-    try:
-        return con.execute("SELECT resource, indexer_id, showid, season, episode, date FROM history "
-                           "WHERE action IN (2, 9, 12) ORDER BY date DESC").fetchall()
-    finally:
-        con.close()
+    from mediadecay.clients import medusa
+    return medusa.snatches()
 
 
 _INDEXER_SLUG = {1: "tvdb", 2: "tvrage", 3: "tvmaze", 4: "tmdb"}
@@ -489,13 +490,9 @@ def _remove_empty(path) -> str:
     """Remove a folder that holds no files (only, if any, other empty folders)."""
     if any(names for _root, _dirs, names in os.walk(path)):
         return "not removed: it isn't empty any more"
-    for root, _dirs, _names in sorted(os.walk(path, topdown=False), key=lambda t: -len(t[0])):
+    for root, _dirs, _names in os.walk(path, topdown=False):  # the deepest folders first
         os.rmdir(root)
     return "removed the empty folder"
-
-
-def _utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _lock_path() -> str:

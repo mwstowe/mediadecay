@@ -395,3 +395,19 @@ def test_import_folders_that_could_sweep_something_else_are_not_used(tmp_path, m
     assert leftovers.import_dirs() == {"sonarr": ok}
     assert "overlaps the holding folder" in leftovers._bad_import_dir(held)
     assert "root of a filesystem" in leftovers._bad_import_dir("/")
+
+
+def test_the_whole_queue_is_read_not_its_first_page(monkeypatch):
+    from mediadecay.clients import arr
+    pages = {1: [{"title": f"Release.{i}", "outputPath": f"/dl/Release.{i}"} for i in range(500)],
+             2: [{"title": "Late.Release.S01E01", "outputPath": "/dl/Late.Release.S01E01"}]}
+    asked = []
+
+    def call(app, method, path, **kw):
+        asked.append(kw["params"]["page"])
+        return {"records": pages[kw["params"]["page"]], "totalRecords": 501}
+    monkeypatch.setattr(arr, "_call", call)
+
+    names = leftovers._queue_names("sonarr")
+
+    assert asked == [1, 2] and leftovers._norm("Late.Release.S01E01") in names

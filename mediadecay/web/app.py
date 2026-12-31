@@ -283,9 +283,8 @@ def create_app() -> Flask:
 
     @app.template_filter("fromjson")
     def fromjson(value):
-        import json as jsonlib
         try:
-            return jsonlib.loads(value or "[]")
+            return json.loads(value or "[]")
         except ValueError:
             return []
 
@@ -689,9 +688,8 @@ def create_app() -> Flask:
     @login_required
     def status_json():
         """What maintenance is doing now (null when nothing runs), for the banner."""
-        import json as jsonlib
         from mediadecay import progress
-        return app.response_class(jsonlib.dumps(progress.current()), mimetype="application/json")
+        return app.response_class(json.dumps(progress.current()), mimetype="application/json")
 
     @app.route("/audit")
     @login_required
@@ -1135,13 +1133,12 @@ def create_app() -> Flask:
     @login_required
     def audit_disc_title(part_id):
         """Choose which title of a disc image is the film; it is extracted at the next run."""
-        import json as jsonlib
         from mediadecay.models import AuditFile
         chosen = request.form.get("title", type=int)
         db = get_session()
         try:
             row = db.query(AuditFile).filter(AuditFile.part_id == part_id).one_or_none()
-            ids = {c["id"] for c in jsonlib.loads(row.disc_candidates or "[]")} if row else set()
+            ids = {c["id"] for c in json.loads(row.disc_candidates or "[]")} if row else set()
             if row is None or row.status != "disc_choice" or chosen not in ids:
                 flash("That isn't a title this disc offered.", "error")
             else:
@@ -1372,11 +1369,10 @@ def create_app() -> Flask:
     @app.route("/orphans/status")
     @login_required
     def orphans_status():
-        import json as jsonlib
         with _orphan_lock:
             if _orphan_task["running"]:
-                return jsonlib.dumps({"running": True})
-        return jsonlib.dumps({"running": False, "done": True})
+                return json.dumps({"running": True})
+        return json.dumps({"running": False, "done": True})
 
     @app.route("/log")
     @login_required
@@ -1492,13 +1488,12 @@ def create_app() -> Flask:
     @app.route("/preview/status")
     @login_required
     def preview_status():
-        import json as jsonlib
         with _task_lock:
             if _task["running"]:
-                return jsonlib.dumps({"running": True})
+                return json.dumps({"running": True})
             if _task["error"]:
-                return jsonlib.dumps({"running": False, "error": _task["error"]})
-        return jsonlib.dumps({"running": False, "done": True})
+                return json.dumps({"running": False, "error": _task["error"]})
+        return json.dumps({"running": False, "done": True})
 
     @app.route("/preview/results")
     @login_required

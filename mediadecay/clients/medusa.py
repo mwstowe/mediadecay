@@ -204,13 +204,16 @@ def get_wanted_shows() -> list[dict]:
     return get_all_shows()
 
 
+MAX_EPISODE_PAGES = 50
+
+
 # --- audit phase 2: release fixes ---
 
 def get_episodes(show_slug: str, season: int | None = None) -> list[dict]:
     """A show's episodes (one season's, with `season`). Every page: a long-running show
     (The Daily Show) has more episodes than one page holds."""
     url, headers, verify = _base()
-    out, page, limit = [], 1, 1000
+    out, seen, page, limit = [], set(), 1, 1000
     while True:
         params = {"limit": limit, "page": page}
         if season is not None:
@@ -219,8 +222,15 @@ def get_episodes(show_slug: str, season: int | None = None) -> list[dict]:
                                 headers=headers, verify=verify, params=params)
         _ok(r)
         batch = r.json()
-        out += batch
-        if len(batch) < limit or page >= 50:
+        fresh = [e for e in batch if e.get("slug") not in seen]
+        if not fresh:
+            return out  # a Medusa that ignores `page` sends the same episodes again
+        seen.update(e.get("slug") for e in fresh)
+        out += fresh
+        if len(batch) < limit:
+            return out
+        if page >= MAX_EPISODE_PAGES:
+            log.warning(f"Medusa: {show_slug} has more than {MAX_EPISODE_PAGES * limit} episodes; the rest are not read")
             return out
         page += 1
 
@@ -291,6 +301,27 @@ def _same_release(a, b) -> bool:
     return bool(norm(a)) and norm(a) == norm(b)
 
 
+def _open_readonly(path):
+    """Medusa's main.db, read only. The path goes through a file: URI, quoted."""
+    import pathlib
+    import sqlite3
+    return sqlite3.connect(pathlib.Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+
+
+def snatches() -> list[tuple]:
+    """(resource, indexer, showid, season, episode, date) of Medusa's snatches, newest first
+    (its main.db; needs `medusa.data_dir`)."""
+    data_dir = (get_config().get("medusa") or {}).get("data_dir")
+    if not data_dir:
+        return []
+    con = _open_readonly(os.path.join(data_dir, "main.db"))
+    try:
+        return con.execute("SELECT resource, indexer_id, showid, season, episode, date FROM history "
+                           "WHERE action IN (2, 9, 12) ORDER BY date DESC").fetchall()
+    finally:
+        con.close()
+
+
 def block_release(show_slug: str, season: int, episode: int, release_name: str) -> int:
     """Record one episode's release as failed in Medusa, so no search takes it again:
     each snatch of it (provider and size, from Medusa's history) goes into failed.db,
@@ -303,7 +334,7 @@ def block_release(show_slug: str, season: int, episode: int, release_name: str) 
     if not data_dir or not m or m.group(1) not in _INDEXERS or not release_name:
         return 0
     import sqlite3
-    main = sqlite3.connect(f"file:{os.path.join(data_dir, 'main.db')}?mode=ro", uri=True, timeout=30)
+    main = _open_readonly(os.path.join(data_dir, "main.db"))
     try:
         rows = main.execute(
             "SELECT resource, provider, size FROM history WHERE indexer_id=? AND showid=? "

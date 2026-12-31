@@ -312,7 +312,7 @@ def apply(result: Result, dry_run=False) -> Result:
     cfg = settings(result.category)
     authority = result.category in VIDEO_CATEGORIES and _safe_target(result.path)
     if result.samples and cfg["samples"] == "delete" and authority and not dry_run:
-        for p, why in result.samples:
+        for p, _why in result.samples:
             try:
                 os.remove(p)
                 result.actions.append(f"deleted sample {os.path.basename(p)}")

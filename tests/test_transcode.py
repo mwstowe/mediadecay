@@ -192,3 +192,12 @@ def test_available_remembers_a_yes_but_not_a_no(monkeypatch):
     assert transcode.available() is False
     assert transcode.available() is True, "installed since"
     assert transcode.available() is True, "and not asked again"
+
+
+def test_mp4_subtitles_become_srt_so_they_fit_in_mkv():
+    info = {"streams": [{"codec_type": "video"}, {"codec_type": "audio"},
+                        {"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"},
+                        {"codec_type": "subtitle", "codec_name": "mov_text"}]}
+    cmd = transcode.command("/m/in.mp4", "/m/out.mkv", info)
+    assert cmd[cmd.index("-c:s:1") + 1] == "srt" and "-c:s:0" not in cmd, "only the mov_text one"
+    assert "-c:s:0" not in transcode.command("/m/in.mkv", "/m/out.mkv")
