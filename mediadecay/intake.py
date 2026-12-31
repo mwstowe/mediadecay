@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 
@@ -77,6 +78,7 @@ class Result:
     rejected: bool = False
     actions: list = field(default_factory=list)
     checked: int = 0
+    detached: bool = False   # a disc is being extracted apart from this run; it imports the result itself
 
     def lines(self) -> list[str]:
         out = [f"Intake: {os.path.basename(self.path.rstrip('/'))}"
@@ -366,9 +368,31 @@ def _log(result: Result):
         log.info(f"Intake: could not write the action log: {e}")
 
 
-def _extract_discs(result: Result, path, category, title, dry_run, disc_title=None):
+def _start_extraction(result: Result, path, category, disc_title, import_after) -> bool:
+    """Run the disc extraction apart from this run: a rip takes hours, and the downloader's
+    post-processing script that runs this would wait for it. The extraction imports the
+    result itself when `import_after`. True when it started."""
+    cmd = [sys.executable, "-m", "mediadecay.intake", "--category", category, "--extract-discs"]
+    if disc_title is not None:
+        cmd += ["--disc-title", str(disc_title)]
+    if import_after:
+        cmd.append("--import")
+    try:
+        subprocess.Popen(cmd + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=os.environ.copy())
+    except OSError as e:
+        result.actions.append(f"could not start the disc extraction: {e}")
+        return False
+    result.actions.append("extracting the disc in the background" + ("; it is imported when done" if import_after else ""))
+    result.detached = True
+    return True
+
+
+def _extract_discs(result: Result, path, category, title, dry_run, disc_title=None,
+                   detach=False, import_after=False):
     """Make an MKV of each disc image in a release (movies; a TV disc only when a title
-    is given), and hold the disc. A disc that can't be chosen is reported, not guessed."""
+    is given), and hold the disc. A disc that can't be chosen is reported, not guessed.
+    `detach`: start the extraction as a separate process instead (see _start_extraction)."""
     if not (fixes.enabled("extract_discs") and category in VIDEO_CATEGORIES and _safe_target(path)):
         return
     for source in discs.disc_sources(path):
@@ -377,6 +401,9 @@ def _extract_discs(result: Result, path, category, title, dry_run, disc_title=No
             result.actions.append(f"{name}: a disc in a TV category; extract it with "
                                   f"`mediadecay-intake --category {category} --disc-title N`")
             continue
+        if detach and not dry_run:
+            _start_extraction(result, path, category, disc_title, import_after)
+            return  # the process takes every disc of the release, one after the other
         ex = discs.extract(source, title.runtime_seconds if title else None, title_id=disc_title,
                            dry_run=dry_run)
         result.actions += [f"{name}: {a}" for a in ex.actions]
@@ -436,9 +463,11 @@ def failed_download(path, category, dry_run=False) -> Result:
     return result
 
 
-def run_intake(path, category=None, dry_run=False, disc_title=None, import_after=False) -> Result:
+def run_intake(path, category=None, dry_run=False, disc_title=None, import_after=False,
+               detach_discs=False) -> Result:
     """Check a download and act on it; the result says what was found and done.
-    `import_after`: when it passes, tell its app to import it now (import_now)."""
+    `import_after`: when it passes, tell its app to import it now (import_now).
+    `detach_discs`: extract a disc image in a separate process (the command does this)."""
     cfg = settings(category)
     if not cfg["enabled"] or not os.path.exists(path):
         return Result(path=path, category=category)
@@ -466,8 +495,8 @@ def run_intake(path, category=None, dry_run=False, disc_title=None, import_after
             result.actions += [f"{os.path.basename(video)}: {a}" for a in done.actions]
             result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
     if not result.rejected:
-        _extract_discs(result, path, category, title, dry_run, disc_title)
-    if import_after and not result.rejected and not dry_run and os.path.exists(path):
+        _extract_discs(result, path, category, title, dry_run, disc_title, detach_discs, import_after)
+    if import_after and not result.rejected and not result.detached and not dry_run and os.path.exists(path):
         try:
             result.actions.append(import_now(path, category))
         except Exception as e:
@@ -493,6 +522,17 @@ def _note_fix(video, what):
 
 # --- the command ---
 
+def _in_download_root(path) -> bool:
+    """`path` is inside a folder the intake is configured to receive releases in: an import
+    folder, or one of `intake.download_roots`. Root changes the owner of everything below
+    it, so a mistyped path must not reach anything else."""
+    cfg = _config.get_config().get("intake") or {}
+    roots = [r for r in list((cfg.get("import_dirs") or {}).values()) + list(cfg.get("download_roots") or [])
+             if isinstance(r, str) and os.path.isabs(r)]
+    real = os.path.realpath(path)
+    return any(real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep) for r in roots)
+
+
 def _hand_over(path, uid, gid):
     """Give the release to the account the intake will run as.
 
@@ -500,6 +540,10 @@ def _hand_over(path, uid, gid):
     only gets chowned after the intake script is done. Without this the intake, which drops
     to the database owner, cannot delete samples or a rejected release in it."""
     if not os.path.exists(path) or not _safe_target(path):
+        return
+    if not _in_download_root(path):
+        log.warning(f"Intake: {path} is not inside a configured import or download folder "
+                    "(intake.import_dirs, intake.download_roots); not handed over")
         return
     try:
         os.lchown(path, uid, gid)
@@ -528,6 +572,30 @@ def _drop_privileges(path=None):
     os.setuid(st.st_uid)
 
 
+def _extract_only(args, category) -> int:
+    """The detached disc extraction: one at a time (a rip uses the disc drive's worth of
+    CPU and the staging folder), then, when asked, the import."""
+    import fcntl
+    db_path = (_config.get_config().get("database") or {}).get("path", "mediadecay.db")
+    result = Result(path=args.path, category=category)
+    title = None
+    try:
+        title = identify(os.path.basename(args.path.rstrip("/")), category)
+    except Exception as e:
+        log.info(f"Intake: could not identify {args.path}: {e}")
+    with open(f"{db_path}.disc.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # waits for an extraction already running
+        _extract_discs(result, args.path, category, title, False, args.disc_title)
+    if args.import_after and os.path.exists(args.path) and not any("could not extract" in a for a in result.actions):
+        try:
+            result.actions.append(import_now(args.path, category))
+        except Exception as e:
+            result.actions.append(f"could not ask the app to import it: {e}")
+    _log(result)
+    print("\n".join(result.lines()))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check a new download before import")
     parser.add_argument("path", nargs="?", help="the release folder (or file)")
@@ -542,6 +610,9 @@ def main(argv=None):
                         help="the download failed in the downloader (default: SABnzbd's SAB_PP_STATUS)")
     parser.add_argument("--leftovers", action="store_true",
                         help="only check the category's import folder for leftovers (no path)")
+    parser.add_argument("--extract-discs", action="store_true",
+                        help="only extract the release's disc images (the intake starts this itself, apart "
+                             "from the downloader)")
     parser.add_argument("--config", default=None)
     from mediadecay import postprocessing
     postprocessing.add_arguments(parser)
@@ -569,12 +640,14 @@ def main(argv=None):
     if not failed and not os.path.exists(args.path):
         print(f"{sys.argv[0]}: no such path: {args.path}", file=sys.stderr)
         return 2
+    if args.extract_discs:
+        return _extract_only(args, category)
     try:
         if failed:
             result = failed_download(args.path, category, dry_run=args.dry_run)
         else:
             result = run_intake(args.path, category, dry_run=args.dry_run, disc_title=args.disc_title,
-                                import_after=args.import_after)
+                                import_after=args.import_after, detach_discs=not args.dry_run)
     except Exception as e:
         print(f"Intake failed: {e}", file=sys.stderr)
         return 1

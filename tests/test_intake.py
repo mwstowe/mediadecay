@@ -198,8 +198,10 @@ def test_a_category_folder_or_other_category_is_never_deleted(tmp_path, minutes,
     assert os.path.exists(os.path.join(books, "x.mkv")), "only video categories are acted on"
 
 
-def test_the_release_is_handed_to_the_intake_account(tmp_path, monkeypatch):
+def test_the_release_is_handed_to_the_intake_account(tmp_path, monkeypatch, db):
     """rqm's rsync runs as root: the release must belong to the account that deletes in it."""
+    from mediadecay import config
+    config.get_config()["intake"] = {"download_roots": [str(tmp_path / "scratch")]}
     folder = make(tmp_path / "scratch" / "incomplete" / "Show.S01E01", {"a.mkv": 10, "Sub/b.srt": 5})
     chowned = []
     monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append((os.path.relpath(path, folder), uid, gid)))
@@ -207,7 +209,9 @@ def test_the_release_is_handed_to_the_intake_account(tmp_path, monkeypatch):
     assert sorted(chowned) == [(".", 115, 993), ("Sub", 115, 993), ("Sub/b.srt", 115, 993), ("a.mkv", 115, 993)]
 
 
-def test_a_category_folder_or_a_missing_path_is_never_handed_over(tmp_path, monkeypatch):
+def test_a_category_folder_or_a_missing_path_is_never_handed_over(tmp_path, monkeypatch, db):
+    from mediadecay import config
+    config.get_config()["intake"] = {"download_roots": [str(tmp_path)]}
     chowned = []
     monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append(path))
     category = make(tmp_path / "scratch" / "medusa", {"Show/x.mkv": 10})
@@ -491,3 +495,73 @@ def test_a_single_file_download_that_is_remuxed_is_imported_under_its_new_name(t
 
     assert ("pp", folder, "Show.S01E01.mkv", False) in medusa_calls, "the new name, not the one that is gone"
     assert "asked Medusa to import it" in result.actions
+
+
+# --- review: discs apart from the downloader, and what root may hand over ---
+
+def test_the_command_extracts_a_disc_apart_from_the_downloader(tmp_path, minutes, clean, monkeypatch):
+    folder = _disc_release(tmp_path)
+    started = []
+    monkeypatch.setattr(intake.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    imported = []
+    monkeypatch.setattr(intake, "import_now", lambda p, c: imported.append(p) or "asked")
+
+    result = intake.run_intake(folder, "radarr", import_after=True, detach_discs=True)
+
+    assert len(started) == 1 and started[0][1:3] == ["-m", "mediadecay.intake"]
+    assert "--extract-discs" in started[0] and "--import" in started[0] and started[0][-1] == folder
+    assert result.detached and imported == [], "nothing to import yet: the extraction does it when done"
+    assert os.path.exists(os.path.join(folder, "Movie (2020) BR-DISK.iso")), "not touched by this run"
+    assert any("in the background" in a for a in result.actions)
+
+
+def test_the_background_extraction_extracts_holds_and_imports(tmp_path, minutes, clean, monkeypatch, capsys):
+    from mediadecay import config, discs
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held")}
+    folder = _disc_release(tmp_path)
+    iso = os.path.join(folder, "Movie (2020) BR-DISK.iso")
+
+    def extract(source, expected, dest_dir=None, title_id=None, dry_run=False):
+        out = os.path.join(folder, "Movie (2020) Remux-1080p.mkv")
+        open(out, "wb").write(b"mkv")
+        return discs.Extraction(ok=True, output=out, actions=["extracted title 0"])
+    monkeypatch.setattr(discs, "extract", extract)
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    imported = []
+    monkeypatch.setattr(intake, "import_now", lambda p, c: imported.append((p, c)) or "asked Radarr to import it")
+    monkeypatch.setattr(intake, "_drop_privileges", lambda path=None: None)
+    monkeypatch.setattr(intake._config, "load_config", lambda path=None: config.get_config())
+    monkeypatch.setattr("mediadecay.db.init_db", lambda: None)
+
+    assert intake.main(["--category", "radarr", "--extract-discs", "--import", folder]) == 0
+
+    assert imported == [(folder, "radarr")] and not os.path.exists(iso)
+    assert "asked Radarr to import it" in capsys.readouterr().out
+
+
+def test_root_hands_over_only_what_is_in_a_configured_folder(tmp_path, monkeypatch, db):
+    from mediadecay import config
+    inbox = tmp_path / "scratch" / "medusa"
+    elsewhere = tmp_path / "home" / "me" / "tv"
+    for d in (inbox / "Show.S01E01", elsewhere / "Show.S01E01"):
+        d.mkdir(parents=True)
+        (d / "a.mkv").write_bytes(b"x")
+    config.get_config()["intake"] = {"import_dirs": {"medusa": str(inbox)}}
+    chowned = []
+    monkeypatch.setattr(os, "lchown", lambda p, u, g: chowned.append(p))
+
+    intake._hand_over(str(elsewhere / "Show.S01E01"), 1, 1)
+    assert chowned == [], "a folder named like a category, outside the configured ones"
+    intake._hand_over(str(inbox / "Show.S01E01"), 1, 1)
+    assert str(inbox / "Show.S01E01" / "a.mkv") in chowned
+
+    chowned.clear()
+    config.get_config()["intake"] = {"download_roots": [str(tmp_path / "home" / "me")]}
+    intake._hand_over(str(elsewhere / "Show.S01E01"), 1, 1)
+    assert chowned, "download_roots names more folders"
+
+    chowned.clear()
+    config.get_config()["intake"] = {}
+    intake._hand_over(str(inbox / "Show.S01E01"), 1, 1)
+    assert chowned == [], "no folders configured: nothing is handed over"

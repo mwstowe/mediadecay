@@ -411,3 +411,36 @@ def test_the_whole_queue_is_read_not_its_first_page(monkeypatch):
     names = leftovers._queue_names("sonarr")
 
     assert asked == [1, 2] and leftovers._norm("Late.Release.S01E01") in names
+
+
+def test_a_refusal_for_another_reason_does_not_make_it_a_duplicate(tmp_path, arr_fake):
+    a = _file(str(tmp_path / "Show.S01E01.mkv"))
+    b = _file(str(tmp_path / "Show.S01E02.mkv"))
+    _old(a), _old(b)
+    arr_fake(FakeArr(
+        previews=[{"path": a, "series": {"id": 5, "title": "Show"}, "episodes": [{"id": 50}],
+                   "rejections": [{"reason": "Not enough free space"}]},
+                  {"path": b, "series": {"id": 5, "title": "Show"}, "episodes": [{"id": 51}],
+                   "rejections": [{"reason": "Not an upgrade for existing episode file(s)"}]}],
+        episodes={50: {"seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "monitored": True},
+                  51: {"seasonNumber": 1, "episodeNumber": 2, "hasFile": True, "monitored": True}}))
+
+    kinds = {os.path.basename(lo.path): lo.kind for lo in leftovers.scan_arr("sonarr", str(tmp_path), 6)}
+
+    assert kinds == {"Show.S01E01.mkv": "unknown", "Show.S01E02.mkv": "have"}
+
+
+def test_medusa_with_a_file_from_another_release_is_not_a_duplicate(tmp_path, monkeypatch):
+    f = _file(str(tmp_path / "Show.S01E01.720p-GRP" / "Show.S01E01.720p-GRP.mkv"), 2000)
+    _old(os.path.dirname(f))
+    snatches = [("Show.S01E01.1080p-BETTER", 1, 7, 1, 1, "20260105"),  # newest first: the one imported
+                ("Show.S01E01.720p-GRP", 1, 7, 1, 1, "20260101")]
+    shows = {"tvdb7": "Show"}
+    other = {"season": 1, "episode": 1, "status": "Downloaded", "file": {"location": "/tv/a.mkv", "size": 99999},
+             "release": {"name": "Show.S01E01.1080p-BETTER"}}
+    same = {**other, "release": {"name": "Show.S01E01.720p-GRP"}}
+
+    lo = leftovers._judge_medusa(os.path.dirname(f), snatches, shows, lambda slug, season: [other])
+    assert lo.kind == "unknown" and "another release" in lo.detail
+    lo = leftovers._judge_medusa(os.path.dirname(f), snatches, shows, lambda slug, season: [same])
+    assert lo.kind == "have" and "this release" in lo.detail

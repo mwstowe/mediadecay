@@ -217,6 +217,18 @@ def _grabs(app) -> list[dict]:
     return data.get("records", [])
 
 
+# Why an app refuses a file it already has one of: not better than what it has. Anything
+# else (no space, can't parse, a sample, a failing indexer...) says nothing about the file
+# being a duplicate, so the item is left for you.
+_NOT_AN_UPGRADE = re.compile(
+    r"not an upgrade|not a (quality|custom format) upgrade|equal or higher|meets cutoff|already imported|"
+    r"existing file|has already been (imported|downloaded)|is already (in|on) disk|already exists", re.I)
+
+
+def _only_not_an_upgrade(rejections) -> bool:
+    return all(_NOT_AN_UPGRADE.search(r or "") for r in rejections)
+
+
 def _judge_arr(app, path, previews, grabs) -> Leftover:
     from mediadecay.clients import arr
     lo = Leftover(app, path, size=_main_size(path))
@@ -268,9 +280,11 @@ def _judge_arr(app, path, previews, grabs) -> Leftover:
         return f"{detail}; {text}" if detail else text
     if recognised and not rejections:
         lo.kind, lo.detail = "import", why(f"{app.title()} would import it")
-    elif has_file:
+    elif has_file and _only_not_an_upgrade(rejections):
         lo.kind, lo.detail = "have", why("already has its file"
                                          + (f" ({', '.join(rejections)})" if rejections else ""))
+    elif has_file:
+        lo.detail = why(f"{app.title()} has a file, but refused this one for another reason: {', '.join(rejections)}")
     elif not monitored:
         lo.kind, lo.detail = "unwanted", why("not monitored")
     elif not recognised:
@@ -397,8 +411,13 @@ def _judge_medusa(path, snatches, shows, episodes_of) -> Leftover:
         lo.kind, lo.detail = "import", f"{how}; the episode is waiting for this release"
     elif status == "Wanted":
         lo.kind, lo.detail = "import", f"{how}; the episode is Wanted"
-    elif library.get("location"):
-        lo.kind, lo.detail = "have", f"{how}; the episode is {status} with a file, and Medusa didn't take this one"
+    elif library.get("location") and any(_same(n, (ep.get("release") or {}).get("name")) for n in names):
+        lo.kind, lo.detail = "have", f"{how}; the library file is this release"
+    elif library.get("location") and status.startswith("Downloaded") and latest and any(_same(n, latest) for n in names):
+        # Medusa's last snatch for the episode is this release, and it has the episode: this is a copy it left
+        lo.kind, lo.detail = "have", f"{how}; Medusa's last snatch of the episode, which it has imported"
+    elif library.get("location"):  # a file of another release: perhaps an upgrade, so for you to say
+        lo.detail = f"{how}; the episode is {status} with a file from another release"
     else:
         lo.detail = f"{how}; the episode is {status}"
     return lo

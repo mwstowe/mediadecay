@@ -203,3 +203,24 @@ def test_holding_takes_a_whole_folder(db, tmp_path):
     holding.hold(str(folder), "disc extracted", replaced_by=str(tmp_path / "Rel" / "x.mkv"))
     (e,) = holding.entries()
     assert e["size"] == 4 and not folder.exists() and os.path.isdir(e["path"])
+
+
+@pytestmark_real
+def test_the_mkv_is_not_there_under_its_name_until_it_is_whole(maker, tmp_path, monkeypatch):
+    iso = tmp_path / "lib" / "Crimson Peak (2015) BR-DISK.iso"
+    iso.parent.mkdir()
+    iso.write_bytes(b"iso")
+    seen = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        seen.append((os.path.basename(src), os.path.exists(dst)))
+        return real_replace(src, dst)
+    monkeypatch.setattr(os, "replace", replace)
+
+    ex = discs.extract(str(iso), expected_seconds=4)
+
+    assert ex.ok
+    (src, existed), = [s for s in seen if s[0].startswith(".mediadecay-")]
+    assert not existed, "an app watching the folder never sees a half-copied file under the final name"
+    assert sorted(os.listdir(iso.parent)) == ["Crimson Peak (2015) BR-DISK.iso", "Crimson Peak (2015) Remux-2160p.mkv"]

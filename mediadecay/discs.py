@@ -295,7 +295,13 @@ def extract(source, expected_seconds=None, dest_dir=None, title_id=None, dry_run
             if os.path.exists(final):
                 out.error = f"{name} already exists"
                 return out
-            shutil.move(made[0], final)
+            part = os.path.join(dest_dir, f".mediadecay-{os.getpid()}-{name}")  # not seen by an app until whole
+            try:
+                shutil.move(made[0], part)
+                os.replace(part, final)
+            finally:
+                if os.path.exists(part):
+                    os.remove(part)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         out.ok, out.output = True, final

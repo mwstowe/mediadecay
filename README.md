@@ -390,7 +390,11 @@ checks are the audit's, so a file is judged the same on arrival as later:
   library, on the Audit page). `intake.disc_ambiguous: longest` takes the longest instead.
   The MKV is named for the disc and its quality (`Film (2015) Remux-2160p.mkv`). TV discs
   are only extracted when you give the title with `--disc-title`. The disc goes to the
-  holding folder afterwards.
+  holding folder afterwards. A rip takes an hour or more, so on a download it runs as a
+  separate process, one disc at a time, and the downloader's script finishes at once;
+  with `--import`, that process asks the app to import the MKV when it is done. The MKV
+  is copied in under a hidden name and only then given its own, so an app watching the
+  folder never takes a half-copied file.
 - **Held originals.** A file whose content was replaced (FLAC, `.m2ts`, AVI) is moved to a
   holding folder outside the libraries for `holding_days` (7), then purged by the
   nightly run. The Audit page lists them with a **Restore** button, which puts the
@@ -425,8 +429,11 @@ its CRC tag and group).
   release (Medusa: Snatched for it). The app is asked to import it (Sonarr and Radarr
   with the episode or movie given explicitly). Automatic by default. If it is still
   there at the next check, it is listed instead.
-- **Already have it**: the library has this file, or the app refused it as not an
-  upgrade. Moved to the holding folder. Automatic by default.
+- **Already have it**: the library has this file, the app refused it only as not an
+  upgrade (a refusal for any other reason, such as no space, leaves it listed), or, for
+  Medusa, it is the release of the episode's file or Medusa's last snatch of an episode
+  it has imported (a file from another release may be an upgrade, so it is listed).
+  Moved to the holding folder. Automatic by default.
 - **Not wanted**: unmonitored, or Ignored, Skipped or Archived in Medusa, or the app
   doesn't have the title. Listed by default (moved to the holding folder when set to
   automatic).
@@ -586,6 +593,8 @@ intake:                  # all optional; the defaults are shown
   disc_ambiguous: hold   # hold | longest: when several titles could be the film
   holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
   holding_days: 7        # 0: keep no copy of a replaced original
+  download_roots: []     # run as root (rqm), the intake makes a release its user's own only
+                         # inside these folders or import_dirs; anywhere else it is left alone
   import_dirs:           # import folders checked for leftovers (none by default)
     sonarr: /mnt/scratch/sonarr
     radarr: /mnt/scratch/radarr
