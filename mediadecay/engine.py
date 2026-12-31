@@ -375,14 +375,15 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
             result.leftovers = leftovers.run(dry_run=dry_run)
         except Exception as e:
             log.error(f"Import leftovers failed: {e}")
-        # A file players can't play, with no playable release found: transcoded in the
-        # background (hours), one a night (transcode.py).
+        # The heavy work, in the background, one thing at a time at the lowest priority: the
+        # slow fixes the audit queued (rewrites.py), then a transcode of a file players can't
+        # play, with no playable release found (transcode.py, hours, one a night).
         if not dry_run:
-            from mediadecay import transcode
+            from mediadecay import rewrites
             try:
-                transcode.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
+                rewrites.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
             except Exception as e:
-                log.error(f"Transcode didn't start: {e}")
+                log.error(f"The background rewrites and transcode didn't start: {e}")
 
     return result
 

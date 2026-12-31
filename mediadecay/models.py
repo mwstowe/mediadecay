@@ -184,6 +184,13 @@ class AuditRule(Base):
     pgs_to_srt: Mapped[str] = mapped_column(String, default="off")
     # Apply the post-processing fixes (title tags, FLAC to AC-3, .m2ts, discs) to the files.
     apply_fixes: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Which of the fixes (fixes.LIBRARY_FIXES) the audit applies to this rule's files, when
+    # apply_fixes is on. The rule's own: the intake has its switches (intake.fixes).
+    fix_strip_tags: Mapped[bool] = mapped_column(Boolean, default=True)
+    fix_flac_to_ac3: Mapped[bool] = mapped_column(Boolean, default=True)
+    fix_m2ts_to_mkv: Mapped[bool] = mapped_column(Boolean, default=True)
+    fix_legacy_to_mkv: Mapped[bool] = mapped_column(Boolean, default=True)
+    fix_extract_discs: Mapped[bool] = mapped_column(Boolean, default=True)
     # Report a file whose best audio is not the rule's 1st choice (only a later one is there).
     report_second_choice: Mapped[bool] = mapped_column(Boolean, default=False)
     # A file players can't play (Dolby Vision profile 5) with no playable release found:
@@ -229,6 +236,9 @@ class AuditFile(Base):
     picture_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Fixes (fixes.py: title, FLAC, remux) have been applied or found unneeded for this file.
     tidied: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The fixes this file has been looked at for (JSON list): a fix added since, or switched on
+    # for its rule, is due. Without it, `tidied` means the fixes there were before 1.25.
+    tidied_with: Mapped[str | None] = mapped_column(Text, nullable=True)
     # PGS tracks looked at for SRT copies: {"<lang>/<kind>": "what happened"}; {} when none
     # needed one. Kept for the same file, so each track is read once.
     pgs_done: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -252,6 +262,25 @@ class AuditFile(Base):
     release_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     release_group: Mapped[str | None] = mapped_column(String, nullable=True)
     release_languages: Mapped[str | None] = mapped_column(String, nullable=True)  # as the app recorded
+
+
+class RewriteJob(Base):
+    """A slow fix of one library file (FLAC to AC-3, a remux) the audit queued for the
+    background worker (rewrites.py), one at a time, after the nightly run."""
+    __tablename__ = "rewrite_jobs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    part_id: Mapped[str] = mapped_column(String, unique=True)
+    rating_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    path: Mapped[str] = mapped_column(String)
+    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # the file as queued
+    fixes: Mapped[str] = mapped_column(Text)  # JSON list of fix names
+    source: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: the managing app's title
+    library: Mapped[str | None] = mapped_column(String, nullable=True)  # Plex library, to scan
+    queued_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    next_try_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ImportLeftover(Base):

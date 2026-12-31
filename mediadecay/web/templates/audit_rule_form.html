@@ -101,8 +101,16 @@
     <br><small style="color:#aaa;">Used when a broken file is fixed (by you, or automatically above). A broken file has nothing
     worth keeping; "right away" deletes it even if no replacement is offered yet, and lets the app keep searching.</small></p>
   <p><label><input type="checkbox" name="apply_fixes" {% if values.apply_fixes %}checked{% endif %}>
-    Apply the post-processing fixes to these files (title tags, FLAC to AC-3, .m2ts to MKV, disc images; which ones is set
-    on the <a href="{{ url_for('postprocessing_page') }}">Post-processing</a> page)</label></p>
+    Fix these files:</label></p>
+  <p style="margin-left:1.5rem;margin-top:-0.5rem;">
+    <label><input type="checkbox" name="fix_strip_tags" {% if values.fix_strip_tags %}checked{% endif %}> clear title tags</label><br>
+    <label><input type="checkbox" name="fix_flac_to_ac3" {% if values.fix_flac_to_ac3 %}checked{% endif %}> FLAC audio to AC-3</label><br>
+    <label><input type="checkbox" name="fix_m2ts_to_mkv" {% if values.fix_m2ts_to_mkv %}checked{% endif %}> .m2ts to MKV</label><br>
+    <label><input type="checkbox" name="fix_legacy_to_mkv" {% if values.fix_legacy_to_mkv %}checked{% endif %}> AVI, MPEG, TS and WMV to MKV (lossless; refused unless the codecs stay the same)</label><br>
+    <label><input type="checkbox" name="fix_extract_discs" {% if values.fix_extract_discs %}checked{% endif %}> extract disc images (MakeMKV)</label><br>
+    <small style="color:#aaa;">This rule's own; new downloads have theirs on the <a href="{{ url_for('postprocessing_page') }}">Post-processing</a>
+    page. A title tag is cleared as the audit goes; FLAC and the remuxes write a new copy of the file, so they are queued and
+    done in the background after the nightly run, one at a time, at the lowest priority (20 files a night).</small></p>
 
   <p><label>A file players can't play (Dolby Vision profile 5, with no HDR10 or SDR to fall back on)<br>
     <select name="transcode_unplayable">

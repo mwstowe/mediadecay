@@ -540,3 +540,16 @@ def test_an_unknown_language_can_be_set(db, client):
                         note="untagged tracks, can't tell", audio_checked=True))
     page = client.get("/audit").get_data(as_text=True).split("Decisions to make")[1].split('id="in-progress"')[0]
     assert "Original language is" in page and "Audio is in" in page
+
+
+def test_a_rule_has_its_own_fixes_starting_from_the_intakes(db, client):
+    from mediadecay import config
+    config.get_config()["intake"] = {"fixes": {"legacy_to_mkv": False}}
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+    assert 'name="fix_flac_to_ac3" checked' in page and 'name="fix_legacy_to_mkv" >' in page, \
+        "a new rule starts with the intake's switches"
+
+    _post(client, "/audit/rules/new", **dict(GOOD, apply_fixes="on", fix_strip_tags="on", fix_extract_discs="on"))
+    r = _rules(db)[0]
+    assert r.apply_fixes and r.fix_strip_tags and r.fix_extract_discs
+    assert not r.fix_flac_to_ac3 and not r.fix_legacy_to_mkv and not r.fix_m2ts_to_mkv

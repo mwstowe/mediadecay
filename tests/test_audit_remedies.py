@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from mediadecay import audit, board, transcode
+from mediadecay import audit, board, rewrites, transcode
 from mediadecay.models import AuditFile, AuditRule, AuditSelection, ReleaseFix
 
 
@@ -92,7 +92,7 @@ def test_asking_for_a_transcode_moves_it_to_in_progress(db, client, tmp_path, mo
     path = _dovi(db, tmp_path)
     monkeypatch.setattr(transcode, "available", lambda: True)
     started = []
-    monkeypatch.setattr(transcode, "start_background", lambda cfg=None: started.append(cfg) or True)
+    monkeypatch.setattr(rewrites, "start_background", lambda cfg=None: started.append(cfg) or True)
 
     r = _post(client, "/audit/files/transcode", part="7")
 
@@ -108,7 +108,7 @@ def test_asking_for_a_transcode_moves_it_to_in_progress(db, client, tmp_path, mo
 
 def test_a_transcode_is_only_for_files_that_need_one(db, client, monkeypatch):
     monkeypatch.setattr(transcode, "available", lambda: True)
-    monkeypatch.setattr(transcode, "start_background", lambda cfg=None: pytest.fail("started"))
+    monkeypatch.setattr(rewrites, "start_background", lambda cfg=None: pytest.fail("started"))
     with db.session_scope() as s:
         s.add(AuditFile(part_id="3", rating_key="3", title="Fine", status="ok"))
     _post(client, "/audit/files/transcode", part="3")

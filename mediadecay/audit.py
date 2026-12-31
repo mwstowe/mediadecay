@@ -66,8 +66,11 @@ TAG_CHECKS_PER_RUN = 600
 OCR_PER_RUN = 100
 # Library files looked at for fixes (the title tag, FLAC, .m2ts: fixes.py), and the slow
 # rewrites among them (a FLAC conversion or a remux), per run.
-TIDY_PER_RUN = 200
-HEAVY_TIDY_PER_RUN = 20
+# Files looked at for the quick fixes a run (a probe, and a tag edit when the title needs
+# clearing: about a second each). The slow ones are queued for rewrites.py instead.
+TIDY_PER_RUN = 2000
+# Before 1.25 a file's `tidied` meant it had been looked at for these.
+OLD_TIDY_FIXES = frozenset({"strip_tags", "flac_to_ac3", "m2ts_to_mkv", "extract_discs"})
 # Disc images (.iso) extracted in the library, per run: each takes an hour or more.
 DISC_PER_RUN = 1
 
@@ -524,7 +527,7 @@ class AuditReport:
     tag_checks: int = 0
     ocr_checks: int = 0
     tidy_visits: int = 0
-    heavy_tidied: int = 0
+    rewrites_queued: list = field(default_factory=list)  # (title, slow fixes) queued for rewrites.py
     discs: int = 0
     tidied: list = field(default_factory=list)           # (title, what was done), this run
     pgs_converted: list = field(default_factory=list)    # (title, what), this run
@@ -613,10 +616,10 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
          look=True, tidy=True) -> bool:
     if full or row is None:
         return True
-    if tidy and getattr(row, "status", None) in ("disc_image", "disc_choice") and _fixing_library(rule):
+    if tidy and getattr(row, "status", None) in ("disc_image", "disc_choice") and "extract_discs" in rule_fixes(rule):
         return True  # a disc image waiting to be extracted
-    if tidy and not getattr(row, "tidied", False) and _fixing_library(rule):
-        return True  # not looked at for fixes yet (the per-run limit lets the rest wait)
+    if tidy and _tidy_due(rule, row, part):
+        return True  # not looked at for a fix the rule has on yet (the per-run limit lets the rest wait)
     if uses_original(rule) and getattr(row, "original_language", None) != original:
         return True
     if row.rule_id != rule.id or (row.rule_updated_at or datetime.min) < rule.updated_at:
@@ -655,36 +658,48 @@ def _due(part, rule, row, selections, users, full, now, original=None, listen=Tr
     return False
 
 
-def _fixing_library(rule) -> bool:
-    """A rule's files are tidied (fixes.py) when the rule says to apply the post-processing
-    fixes (apply_fixes) and at least one of them is switched on (Post-processing page)."""
-    if not getattr(rule, "apply_fixes", True):
-        return False
+def rule_fixes(rule) -> set:
+    """The fixes the audit applies to a rule's files: the rule's own switches, when it
+    applies fixes at all (the intake has its own, intake.fixes)."""
+    if rule is None or not getattr(rule, "apply_fixes", False):
+        return set()
+    return {f for f in file_fixes.LIBRARY_FIXES if getattr(rule, f"fix_{f}", True)}
+
+
+def _tidied_with(row) -> set:
+    """The fixes a file has been looked at for (and queued, for the slow ones)."""
+    if row is None:
+        return set()
     try:
-        return any(file_fixes.enabled(f) for f in file_fixes.LIBRARY_FIXES)
-    except Exception:  # no readable config (a bare unit test): leave the library alone
-        return False
+        kept = json.loads(row.tidied_with) if getattr(row, "tidied_with", None) else None
+    except ValueError:
+        kept = None
+    if kept is not None:
+        return set(kept)
+    return set(OLD_TIDY_FIXES) if getattr(row, "tidied", False) else set()
+
+
+def _tidy_due(rule, row, part) -> set:
+    """The fixes (but the disc extraction, which has its own path) a file is due to be looked
+    at for: those its rule has on, but the file hasn't been looked at for (a fix added since,
+    or switched on since; everything, for a new or replaced file)."""
+    wanted = rule_fixes(rule) - {"extract_discs"}
+    done = _tidied_with(row) if row is not None and _same_file(row, part) else set()
+    return wanted - done
 
 
 def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
-    """Apply the fixes to a library file once (the title tag, FLAC, .m2ts). Returns the
-    Tidied result, or None when nothing was tried (not due, or the night's limit)."""
-    if not part.file or not _fixing_library(rule) or report.tidy_visits >= TIDY_PER_RUN:
-        return None
-    if row is not None and getattr(row, "tidied", False) and _same_file(row, part):
+    """Look at a library file for the fixes its rule has on and it hasn't been looked at for:
+    the quick ones (the title tag) are done now; the slow ones (FLAC, a remux) are queued
+    for the background worker (rewrites.py). Returns the Tidied result (`looked_at`: the
+    fixes it was looked at for), or None when nothing was due or the night's limit is reached."""
+    due = _tidy_due(rule, row, part)
+    if not part.file or not due or report.tidy_visits >= TIDY_PER_RUN:
         return None
     report.tidy_visits += 1
-    heavy_ok = report.heavy_tidied < HEAVY_TIDY_PER_RUN
-    source = None
-    if file_fixes.renames_file(part.file) and sources is not None:
-        try:
-            source = sources.of(part.file)  # before the file gets another name
-        except Exception as e:
-            log.info(f"Audit: no source for {part.file}: {e}")
     progress.detail(f"looking at {os.path.basename(part.file)} for fixes")
-    done = file_fixes.tidy(part.file, dry_run=dry_run, allow_heavy=heavy_ok)
-    if done.heavy_tried:
-        report.heavy_tidied += 1  # a slow rewrite that was tried counts, whether or not it was used
+    done = file_fixes.tidy(part.file, dry_run=dry_run, only=due, on=due, allow_heavy=False)
+    done.looked_at = sorted(due)
     if done.actions:
         report.tidied.append((title, "; ".join(done.actions)))
         if not dry_run:
@@ -693,18 +708,19 @@ def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
                                 action_taken="audit_tidy",
                                 details=json.dumps({"file": part.file, "now": done.path,
                                                     "actions": done.actions})))
-            if done.path_changed and source:
+    if done.heavy_due:
+        report.rewrites_queued.append((title, ", ".join(done.heavy_due)))
+        if not dry_run:
+            source = None
+            if file_fixes.renames_file(part.file) and sources is not None:
                 try:
-                    from mediadecay import releases
-                    releases.rescan(source)
+                    source = sources.of(part.file)  # the app is told about the new name
                 except Exception as e:
-                    report.errors.append(f"{title}: could not tell {source.get('app')} about the new file: {e}")
-            elif done.path_changed:  # no app manages it: Plex finds the new name by scanning
-                library = getattr(video, "librarySectionTitle", None)
-                if library:
-                    report.scan_libraries.add(library)
-            if done.path_changed:
-                _carry_languages(row, done.path)
+                    log.info(f"Audit: no source for {part.file}: {e}")
+            from mediadecay import rewrites
+            rewrites.enqueue(str(part.id), part.file, part.size, done.heavy_due, title=title,
+                             rating_key=str(video.ratingKey), source=source,
+                             library=getattr(video, "librarySectionTitle", None))
     return done
 
 
@@ -1391,10 +1407,12 @@ def _audit_part(video, part, rule, title, row, selections, users, now, dry_run, 
         if _pending_kind(rec) != "transcode":
             rec.pending = None  # looked at again: whatever was done shows in the result
         rec.playback = json.dumps(playback or {}, sort_keys=True)
-        if tidied is not None and not dry_run and not tidied.deferred and not tidied.blocked:
-            rec.tidied = True
+        if tidied is not None and not dry_run and not tidied.blocked:
+            # looked at for these (the slow ones are queued: not looked at again for them)
+            seen = (_tidied_with(row) if row is not None and not replaced else set()) | set(tidied.looked_at)
+            rec.tidied, rec.tidied_with = True, json.dumps(sorted(seen))
         elif replaced or row is None:
-            rec.tidied = False
+            rec.tidied, rec.tidied_with = False, None
         if (fixes or (tidied is not None and tidied.size_changed)) and not dry_run and part.file:
             try:  # a tag written into the file may change its size: still the same file
                 rec.size = os.path.getsize(part.file)
@@ -1441,7 +1459,7 @@ def _audit_disc(video, part, rule, title, row, now, dry_run, report, sources):
     status, note, candidates = "disc_image", "a disc image: Plex can't play it", None
     same = row is not None and _same_file(row, part)
     choice = getattr(row, "disc_choice", None) if same else None
-    if not file_fixes.enabled("extract_discs") or not _fixing_library(rule):
+    if "extract_discs" not in rule_fixes(rule):
         note += "; extracting discs is switched off"
     elif not discs.available():
         note += "; MakeMKV isn't installed"
@@ -1674,7 +1692,6 @@ def audit_parts(part_ids) -> "AuditReport":
         originals, sources = OriginalLanguages(report.errors), Sources(report.errors)
         server = plex._server()
         now = _utcnow_naive()
-        report.heavy_tidied = HEAVY_TIDY_PER_RUN  # slow rewrites (remux, FLAC) wait for the nightly run
         for part_id, row in rows.items():
             rule = rules.get(row.rule_id)
             if rule is None:
@@ -1769,6 +1786,10 @@ def summary_lines(report, bullet: str = "•") -> list[str]:
     if report.tidied:
         lines.append(f"Files {verb}fixed ({len(report.tidied)}):")
         lines += _capped(report.tidied, lambda t: f"{t[0]}: {t[1]}", bullet)
+    if report.rewrites_queued:
+        lines.append(f"Slow fixes {'to queue' if report.dry_run else 'queued for the background'} "
+                     f"({len(report.rewrites_queued)}):")
+        lines += _capped(report.rewrites_queued, lambda t: f"{t[0]}: {t[1]}", bullet)
     if report.gone:
         lines.append(f"Results forgotten for {report.gone} file(s) no longer in Plex")
     if report.pgs_converted:

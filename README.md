@@ -153,9 +153,9 @@ library's.
     the release group, or block it for that title.
   - **A file players can't play** (Dolby Vision profile 5): replace it only, or also
     transcode it when no playable release is found (off by default).
-- **Apply the post-processing fixes** to the rule's files (title tags, FLAC to AC-3,
-  `.m2ts` and AVI/MPEG/TS/WMV to MKV, disc images; on by default; which fixes exist is set on the
-  Post-processing page).
+- **Fix these files**, and which fixes: clear title tags, FLAC to AC-3, `.m2ts` to MKV,
+  AVI/MPEG/TS/WMV to MKV, extract disc images. The rule's own switches (a new rule starts
+  with the intake's from the Post-processing page, which are for new downloads only).
 - **Picture subtitles**: copy PGS tracks to SRT files never (default), when they're
   wanted, or always.
 
@@ -287,8 +287,8 @@ Each kind of check is done once per file and kept, so nights after the first are
 quick; a file is checked again when it changes (a different size). Per night: 100
 untagged files and 600 tagged tracks listened to, 200 files' subtitle lines counted,
 100 files' pictures read, 20 picture subtitle tracks copied to text, 50 subtitle
-searches, 200 files looked at for fixes (20 slow rewrites), 1 disc image extracted and 1
-file transcoded; the rest wait for the next night. Deleting an audit rule
+searches, 2000 files looked at for fixes, 1 disc image extracted; in the background
+afterwards, 20 slow fixes and 1 file transcoded; the rest wait for the next night. Deleting an audit rule
 clears its findings but keeps what was measured about each file, so a rule covering
 the files later doesn't measure them again.
 
@@ -403,11 +403,20 @@ checks are the audit's, so a file is judged the same on arrival as later:
 The audit extracts disc images in the library too, one disc a night (each takes an hour
 or more); a disc waiting for its title shows under Needs attention on the Audit page.
 
-The audit applies the same fixes to files already in the library, once per file: up to
-200 files a night are looked at, and at most 5 of the slow ones (a FLAC conversion or a
-remux). After a remux, Sonarr, Radarr or Medusa is asked to rescan the title. Each
-audit rule says whether its files get these fixes ("Apply the post-processing fixes",
-on by default), so a library can be left alone.
+The audit applies the fixes to files already in the library, with each audit rule's own
+switches ("Fix these files" and which fixes; a new rule starts with the intake's), so a
+library can be left alone or get only some of them. A file is looked at once for each
+fix: a fix added in a later version, or switched on for its rule later, is due again.
+Up to 2000 files a night are looked at. A title tag is cleared as the audit goes; the
+slow fixes (a FLAC conversion, a remux), which write a whole new copy of the file, are
+queued instead and done after the nightly run by a background worker: oldest first, one
+at a time, at the lowest CPU and disk priority, 20 a night, then the Dolby Vision
+transcode, if one is due. A file that changed since it was queued is dropped from the
+queue; a failure is tried again a week later, three times at most; no room waits a day.
+After a remux, Sonarr, Radarr or Medusa is asked to rescan the title (Plex scans the
+library for a file no app manages), and a language kept for an AVI is written into its
+MKV. A converted FLAC track loses the old codec words from its title ("FLAC 2.0"), so
+Plex's own "AC3 Stereo" isn't contradicted.
 
 In the library, the audit flags files that are just a sample (under 15% of the show's
 usual length) and replaces them: the file is deleted and the app searches again,
@@ -725,7 +734,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.24.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.25.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.
@@ -845,7 +854,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |
-| Post-processing | The intake's checks and fixes for new downloads (whether the audit applies them is set on each audit rule), the holding and staging folders, the import folders and what is done with their leftovers (the defaults; `mediadecay-intake` options override them for one run); the import leftovers found, with Import, Hold and Check now |
+| Post-processing | The intake's checks and fixes for new downloads (audit rules have their own fixes), the holding and staging folders, the import folders and what is done with their leftovers (the defaults; `mediadecay-intake` options override them for one run); the import leftovers found, with Import, Hold and Check now |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 
 While maintenance runs (nightly, from the web, the command line, an audit or release

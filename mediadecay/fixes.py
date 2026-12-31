@@ -22,6 +22,7 @@ the end), and only then swapped in. The original goes to the holding folder
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ log = logging.getLogger(__name__)
 FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "repair_mp4", "extract_discs")
 # What the audit applies to the files in the library (the MP4 repair only matters on arrival).
 LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
+# The slow ones: a whole new copy of the file (the audit queues these for rewrites.py).
+HEAVY_FIXES = ("flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv")
 # mkvmerge reads these; it can't read Windows Media, so ffmpeg copies the streams instead.
 MKVMERGE_EXT = (".avi", ".divx", ".mpg", ".mpeg", ".ts")
 FFMPEG_EXT = (".wmv", ".asf")
@@ -50,7 +53,11 @@ LENGTH_TOLERANCE = 0.01   # of the length, at least two seconds
 REWRITE_TIMEOUT = 4 * 3600
 
 
-def enabled(name) -> bool:
+def enabled(name, on=None) -> bool:
+    """Is fix `name` switched on? `on`: the fixes switched on for this caller (an audit rule's);
+    without it, the intake's own switches (intake.fixes, the Post-processing page)."""
+    if on is not None:
+        return name in on
     return bool(((_config.get_config().get("intake") or {}).get("fixes") or {}).get(name, True))
 
 
@@ -62,6 +69,8 @@ class Tidied:
     path_changed: bool = False    # the file is now at `path` (it was renamed)
     size_changed: bool = False
     blocked: list = field(default_factory=list)  # fixes that could not be done, and why
+    heavy_due: list = field(default_factory=list)  # slow fixes this file needs, not done (allow_heavy off)
+    looked_at: list = field(default_factory=list)  # the fixes it was looked at for (set by the audit)
     deferred: bool = False        # a slow fix is due but its nightly allowance is used up
     heavy_tried: bool = False     # a slow fix was attempted (it counts against the allowance, done or not)
 
@@ -213,6 +222,19 @@ def strip_tags(path, info, dry_run=False) -> str | None:
     return None
 
 
+_CODEC_WORDS = re.compile(
+    r"\b(flac|lossless|pcm|(?:16|24|32)[ -]?bits?|(?:44\.1|48|88\.2|96|192)\s?khz|[1-9]\.[01](?:\s?ch)?|"
+    r"stereo|mono|surround|\d\s?ch(?:annels?)?)\b", re.I)
+
+
+def converted_title(title) -> str:
+    """A FLAC track's title once it is AC-3: the words about the old encoding go ("FLAC 2.0",
+    "24-bit", "Stereo"), what else it says stays ("Commentary", "Director's cut")."""
+    left = _CODEC_WORDS.sub(" ", title or "")
+    left = re.sub(r"[\s\-_/|,.;:()\[\]]+", " ", left).strip()
+    return left
+
+
 def flac_to_ac3(path, info, dry_run=False) -> str | None:
     """Convert FLAC audio tracks to AC-3; the rest is copied. Returns what was done."""
     if os.path.splitext(path)[1].lower() not in (".mkv", ".mp4", ".m4v"):
@@ -233,6 +255,9 @@ def flac_to_ac3(path, info, dry_run=False) -> str | None:
                 f"-b:a:{i}", AC3_BITRATE["stereo"] if channels <= 2 else AC3_BITRATE["surround"]]
         if channels > 6:
             cmd += [f"-ac:a:{i}", "6"]  # AC-3 has at most 5.1
+        title = ((audio[i].get("tags") or {}).get("title") or "").strip()
+        if title:  # "FLAC 2.0" would still describe the track; Plex shows its own "AC3 Stereo"
+            cmd += [f"-metadata:s:a:{i}", f"title={converted_title(title)}"]
     tmp = _temp(path)
     cmd.append(tmp)
     try:
@@ -329,31 +354,38 @@ def repair_mp4(path, dry_run=False) -> str | None:
 
 # --- all of them ---
 
-def needs_heavy(path, info=None) -> bool:
-    """Does `path` need a slow fix (FLAC conversion, remux)? Cheap to ask."""
+def heavy_needed(path, info=None, on=None) -> list[str]:
+    """The slow fixes `path` needs (FLAC conversion, a remux), of those switched on. Cheap to ask."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".m2ts":
-        return enabled("m2ts_to_mkv")
+        return ["m2ts_to_mkv"] if enabled("m2ts_to_mkv", on) else []
     if ext in LEGACY_EXT:
-        return enabled("legacy_to_mkv")
-    if ext in (".mkv", ".mp4", ".m4v") and enabled("flac_to_ac3"):
+        return ["legacy_to_mkv"] if enabled("legacy_to_mkv", on) else []
+    if ext in (".mkv", ".mp4", ".m4v") and enabled("flac_to_ac3", on):
         info = info or _probe(path) or {}
-        return any((s.get("codec_name") or "").lower() == "flac" for s in info.get("streams", [])
-                   if s.get("codec_type") == "audio")
-    return False
+        if any((s.get("codec_name") or "").lower() == "flac" for s in info.get("streams", [])
+               if s.get("codec_type") == "audio"):
+            return ["flac_to_ac3"]
+    return []
 
 
-def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
+def needs_heavy(path, info=None, on=None) -> bool:
+    """Does `path` need a slow fix (FLAC conversion, remux)? Cheap to ask."""
+    return bool(heavy_needed(path, info, on))
+
+
+def tidy(path, dry_run=False, only=None, allow_heavy=True, on=None) -> Tidied:
     """Apply the enabled fixes to one file, in order: the title, FLAC, then the
-    remux. `only`: limit to these fix names. `allow_heavy`: False leaves the slow
-    ones (FLAC conversion, remux) undone and says so in `deferred`. Never raises for
-    a file it can't fix."""
+    remux. `only`: limit to these fix names. `on`: the fixes switched on (an audit
+    rule's; default: the intake's). `allow_heavy`: False leaves the slow ones (FLAC
+    conversion, remux) undone, lists them in `heavy_due` and says so in `deferred`.
+    Never raises for a file it can't fix."""
     result = Tidied(path=path)
     if not os.path.isfile(path):
         return result
 
     def wanted(name):
-        return enabled(name) and (only is None or name in only)
+        return enabled(name, on) and (only is None or name in only)
 
     try:
         info = _probe(path)
@@ -371,11 +403,10 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
                 result.size_changed = True
                 if not dry_run:
                     info = _probe(path) or info
-        heavy = (wanted("flac_to_ac3") or wanted("m2ts_to_mkv") or wanted("legacy_to_mkv")) \
-            and needs_heavy(path, info)
-        if heavy and not allow_heavy:
-            result.deferred = True
-        elif heavy:
+        due = [n for n in heavy_needed(path, info, on) if only is None or n in only]
+        if due and not allow_heavy:
+            result.deferred, result.heavy_due = True, due
+        elif due:
             result.heavy_tried = True
         if wanted("flac_to_ac3") and not result.deferred:
             done = flac_to_ac3(path, info, dry_run)

@@ -43,9 +43,9 @@ in the library. These are the defaults: <code>mediadecay-intake</code> can overr
     Archived episodes.</small></p>
 
   <h3>Fixes</h3>
-  <p style="color:#aaa;font-size:0.9rem;">Applied to new downloads that pass the checks, and by the audit to files already in
-  the library under the audit rules that ask for it ("Apply the post-processing fixes" on each rule). Every rewrite is
-  verified before it replaces the file.</p>
+  <p style="color:#aaa;font-size:0.9rem;">Applied to new downloads that pass the checks. Files already in the library are
+  fixed by the audit, with each audit rule's own fixes (a new rule starts with these). Every rewrite is verified before
+  it replaces the file.</p>
   {% for name, (label, help) in fixes.items() %}
   <p><label><input type="checkbox" name="fix_{{ name }}" {% if values.fixes[name] %}checked{% endif %}> {{ label }}</label>
     <br><small style="color:#aaa;">{{ help }}</small></p>

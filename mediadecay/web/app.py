@@ -183,6 +183,10 @@ def _app_version() -> str:
         return "unknown"
 
 
+# The fixes an audit rule switches on and off (fixes.LIBRARY_FIXES).
+RULE_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
+
+
 def create_app() -> Flask:
     load_config()
     init_db()
@@ -612,10 +616,15 @@ def create_app() -> Flask:
             "burned_inferior_block": form.get("burned_inferior_block", "never"),
             "pgs_to_srt": form.get("pgs_to_srt", "off"),
             "apply_fixes": "apply_fixes" in form,
+            **{f"fix_{f}": f"fix_{f}" in form for f in RULE_FIXES},
             "report_second_choice": "report_second_choice" in form,
             "transcode_unplayable": form.get("transcode_unplayable", "never"),
             "enabled": "enabled" in form,
         }
+
+    def _intake_fix_on(name):
+        from mediadecay import fixes
+        return fixes.enabled(name)
 
     def _audit_rule_errors(values, rule_id=None):
         from mediadecay import audit as audit_mod
@@ -656,7 +665,8 @@ def create_app() -> Flask:
                     "set_selection", "fetch_subtitles", "release_fixes", "broken_files",
                     "burned_unneeded_fixes", "burned_unneeded_block",
                     "burned_inferior_fixes", "burned_inferior_block", "pgs_to_srt", "apply_fixes",
-                    "report_second_choice", "transcode_unplayable", "enabled")}
+                    "report_second_choice", "transcode_unplayable", "enabled",
+                    *(f"fix_{f}" for f in RULE_FIXES))}
             else:
                 values = {"scope": request.args.get("scope", "library"),
                           "plex_library": request.args.get("plex_library"),
@@ -670,6 +680,8 @@ def create_app() -> Flask:
                           "burned_unneeded_fixes": "list", "burned_unneeded_block": "never",
                           "burned_inferior_fixes": "list", "burned_inferior_block": "never",
                           "pgs_to_srt": "off", "apply_fixes": True, "report_second_choice": False,
+                          # a new rule's fixes start as the intake's (the Post-processing page)
+                          **{f"fix_{f}": _intake_fix_on(f) for f in RULE_FIXES},
                           "transcode_unplayable": "never",
                           "enabled": True}
         from mediadecay import languages
@@ -1102,7 +1114,8 @@ def create_app() -> Flask:
             return redirect(url_for("audit_page") + "#decisions")
         audit_mod.set_pending(parts, "transcode to 1080p SDR requested; one file a night, in the background "
                               "(about 11 hours for a film)", kind="transcode")
-        started = transcode.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
+        from mediadecay import rewrites  # the background worker: queued slow fixes first, then the transcode
+        started = rewrites.start_background(os.environ.get("MEDIACLEANER_CONFIG"))
         flash(f"Transcoding {len(parts)} file(s)" + (": started now." if started else " at the next run."), "info")
         return redirect(url_for("audit_page") + "#in-progress")
 
