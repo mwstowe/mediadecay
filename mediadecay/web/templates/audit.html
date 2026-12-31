@@ -59,7 +59,7 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="btn btn-sm" name="what" value="issue" title="Don't report this for this file again, until it or its rule changes">Ignore</button>
     <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
-      onclick="return confirm('Ignore everything the audit finds about {{ c.title | e }} now? A new finding, a replaced file or a changed rule shows again.')">Ignore all</button>
+      onclick='return confirm({{ ("Ignore everything the audit finds about " ~ c.title ~ " now? A new finding, a replaced file or a changed rule shows again.") | tojson }})'>Ignore all</button>
   </form>
 {% endmacro %}
 
@@ -95,24 +95,24 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
   <form method="post" action="{{ url_for('audit_file_redownload', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="btn btn-sm" title="Delete this file and search again now; nothing is blocked or blocklisted, so the same release may come back"
-      onclick="return confirm('Delete {{ f.title | e }} and search again? Nothing is blocked or blocklisted, so the same release may be chosen again.')">Delete &amp; search again</button>
+      onclick='return confirm({{ ("Delete " ~ f.title ~ " and search again? Nothing is blocked or blocklisted, so the same release may be chosen again.") | tojson }})'>Delete &amp; search again</button>
   </form>
   {% elif a == "discard" %}
   <form method="post" action="{{ url_for('audit_file_discard', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button class="btn btn-danger btn-sm" title="Delete the file and stop the app fetching it again" onclick="return confirm('Delete {{ f.title | e }}? The app won\'t fetch it again.')">Delete file</button>
+    <button class="btn btn-danger btn-sm" title="Delete the file and stop the app fetching it again" onclick='return confirm({{ ("Delete " ~ f.title ~ "? The app will not fetch it again.") | tojson }})'>Delete file</button>
   </form>
   {% elif a == "ignore" %}
   <form method="post" action="{{ url_for('audit_release_ignore') }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% for x in e.files %}<input type="hidden" name="part" value="{{ x.part_id }}">{% endfor %}
-    <button class="btn btn-sm" title="{% if f.status == 'second_choice' %}Keep this audio: stop reporting it until the file or the rule changes{% endif %}" onclick="return confirm('{% if f.status == 'second_choice' %}Keep it{% else %}Ignore this{% endif %} for {{ e.files | length }} file(s)? A new finding, a replaced file or a changed rule shows again.')">{% if f.status == "second_choice" %}Keep it{% else %}Ignore{% endif %}</button>
+    <button class="btn btn-sm" title="{% if f.status == 'second_choice' %}Keep this audio: stop reporting it until the file or the rule changes{% endif %}" onclick='return confirm({{ (("Keep it" if f.status == "second_choice" else "Ignore this") ~ " for " ~ (e.files | length) ~ " file(s)? A new finding, a replaced file or a changed rule shows again.") | tojson }})'>{% if f.status == "second_choice" %}Keep it{% else %}Ignore{% endif %}</button>
   </form>
   {% if e.files | length == 1 %}
   <form method="post" action="{{ url_for('audit_file_ignore', part_id=f.part_id) }}" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="btn btn-sm" name="what" value="all" title="Don't report anything the audit finds about this file now; a new finding still shows"
-      onclick="return confirm('Ignore everything the audit finds about {{ f.title | e }} now?')">Ignore all</button>
+      onclick='return confirm({{ ("Ignore everything the audit finds about " ~ f.title ~ " now?") | tojson }})'>Ignore all</button>
   </form>{% endif %}
   {% endif %}
   {% endfor %}
@@ -143,7 +143,7 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
     <input type="hidden" name="action" value="{{ action }}">
     {% for p in g.parts %}<input type="hidden" name="part" value="{{ p }}">{% endfor %}
     <button class="btn btn-sm{% if accent %} btn-accent{% endif %}{% if action == 'discard' %} btn-danger{% endif %}" title="{{ title }}"
-      {% if confirm_text %}onclick="return confirm('{{ confirm_text }}')"{% endif %}>{{ label }}</button>
+      {% if confirm_text %}onclick='return confirm({{ confirm_text | tojson }})'{% endif %}>{{ label }}</button>
   </form>
 {% endmacro %}
 
@@ -174,7 +174,7 @@ A full audit of every file is on the <a href="{{ url_for('preview') }}">Maintena
     </form>
     {% elif a == "search_subtitles" %}{{ bulk_form(g, "search_subtitles", "Search subtitles", accent=loop.first) }}
     {% elif a == "redownload" %}{{ bulk_form(g, "redownload", "Delete & search again", "Delete " ~ n ~ " file(s) and search again? Nothing is blocked or blocklisted, so the same releases may be chosen again.", title="Nothing is blocked or blocklisted; the same release may come back") }}
-    {% elif a == "discard" %}{{ bulk_form(g, "discard", "Delete", "Delete " ~ n ~ " file(s)? The app won\'t fetch them again.") }}
+    {% elif a == "discard" %}{{ bulk_form(g, "discard", "Delete", "Delete " ~ n ~ " file(s)? The app will not fetch them again.") }}
     {% elif a == "ignore" %}{{ bulk_form(g, "ignore", "Keep it" if g.keep else "Ignore", "A new finding, a replaced file or a changed rule shows again. Continue for " ~ n ~ " file(s)?") }}
     {% endif %}
   {% endfor %}

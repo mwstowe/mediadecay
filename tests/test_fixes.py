@@ -236,7 +236,7 @@ def test_an_mpeg_ts_file_is_remuxed_too(cfg, tmp_path):
     assert done.actions == ["remuxed to MKV"] and os.path.exists(str(tmp_path / "Show.mkv"))
 
 
-def test_a_wmv_is_remused_with_ffmpeg_and_keeps_its_codecs(cfg, tmp_path):
+def test_a_wmv_is_remuxed_with_ffmpeg_and_keeps_its_codecs(cfg, tmp_path):
     path = str(tmp_path / "Clip.wmv")
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
                     "-f", "lavfi", "-i", "sine=duration=4:sample_rate=44100", "-c:v", "wmv2", "-c:a", "wmav2", path],
@@ -249,3 +249,28 @@ def test_a_wmv_is_remused_with_ffmpeg_and_keeps_its_codecs(cfg, tmp_path):
     assert codecs(new, "video") == ["wmv2"] and codecs(new, "audio") == ["wmav2"], "nothing re-encoded"
     (held,) = holding.entries()
     assert held["replaced_by"] == new
+
+
+def test_a_remux_that_fails_still_counts_as_tried(cfg, tmp_path, monkeypatch):
+    path = make_avi(tmp_path / "a.avi")
+    monkeypatch.setattr(fixes, "_codecs", lambda info: [("audio", "x")] if info.get("fake") else [("audio", "y")])
+    monkeypatch.setattr(fixes, "_verify", lambda info, out: "its length changed")
+    done = fixes.tidy(path)
+    assert done.actions == [] and done.heavy_tried and os.path.exists(path), "the night's allowance is spent either way"
+    assert fixes.tidy(path, allow_heavy=False).heavy_tried is False
+
+
+def test_no_room_defers_the_remux_to_the_next_run(cfg, tmp_path, monkeypatch):
+    path = make_avi(tmp_path / "a.avi")
+    monkeypatch.setattr(fixes, "_room", lambda p: False)
+    done = fixes.tidy(path)
+    assert done.deferred and not done.blocked and done.actions == [] and os.path.exists(path)
+
+
+def test_room_is_needed_in_the_holding_folder_too(cfg, tmp_path, monkeypatch):
+    path = make_avi(tmp_path / "a.avi")
+    free = {str(tmp_path): 10 ** 12, str(tmp_path / "held"): 0}
+    monkeypatch.setattr(fixes, "_free", lambda folder: free.get(str(folder), 10 ** 12))
+    assert fixes._room(path) is False
+    free[str(tmp_path / "held")] = 10 ** 12
+    assert fixes._room(path) is True

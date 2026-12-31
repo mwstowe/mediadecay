@@ -10,17 +10,21 @@ real time for a 4K film, so one file a run, in the background, at the lowest CPU
 priority.
 
 The new file keeps the old file's name (so Sonarr and Radarr don't take it for a
-lower quality and fetch the same unplayable release again). It is verified (length,
-tracks, decodes to the end), the original goes to the holding folder, the app is asked
-to rescan, and Plex re-reads the item.
+lower quality and fetch the same unplayable release again); an MP4 becomes .mkv, since
+that is what the file is. It is verified (length, tracks, decodes to the end), and
+swapped in only if the file at the path is still the one the transcode started from
+(an app may have replaced it in the hours ffmpeg ran). The original goes to the holding
+folder, the app is asked to rescan, and Plex re-reads the item. A file that failed is
+not tried again for RETRY_DAYS, and the next candidate gets its turn.
 """
 import argparse
-import functools
 import json
 import logging
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 
 from mediadecay import config as _config
 
@@ -30,6 +34,9 @@ LAVAPIPE = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
 TIMEOUT = 48 * 3600
 CRF = 18
 MEDUSA_PATIENCE_DAYS = 7
+RETRY_DAYS = 7          # after a failed transcode
+MAX_TRIES_A_RUN = 3     # candidates tried in a run while they fail quickly
+QUICK_FAIL_SECONDS = 600
 MODES = ("never", "when_no_release")
 
 
@@ -42,9 +49,19 @@ def _env() -> dict:
     return env
 
 
-@functools.lru_cache(maxsize=1)
+_available = False  # only a yes is remembered: ffmpeg or the driver may be installed later
+
+
 def available() -> bool:
     """ffmpeg with the libplacebo filter and a Vulkan device it can open."""
+    global _available
+    if _available:
+        return True
+    _available = _probe_available()
+    return _available
+
+
+def _probe_available() -> bool:
     try:
         r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-init_hw_device", "vulkan",
                             "-f", "lavfi", "-i", "color=black:s=64x64:d=0.1",
@@ -68,6 +85,12 @@ def command(src, out) -> list:
             "-max_muxing_queue_size", "4096", out]
 
 
+def _identity(path):
+    """What makes `path` this very file: inode, size and modification time."""
+    st = os.stat(path)
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
 def dovi_to_sdr(path, dry_run=False) -> tuple[bool, str]:
     """Transcode `path` in place (see the module doc). Returns (done, what happened)."""
     from mediadecay import fixes
@@ -78,17 +101,33 @@ def dovi_to_sdr(path, dry_run=False) -> tuple[bool, str]:
     if not fixes._room(path):
         return False, "not enough free space next to it"
     info = fixes._probe(path)
+    new_path = os.path.splitext(path)[0] + ".mkv"
+    if new_path != path and os.path.exists(new_path):
+        return False, f"{os.path.basename(new_path)} is already there"
+    try:
+        before = _identity(path)
+    except OSError as e:
+        return False, f"can't read it: {e}"
     tmp = fixes._temp(path, ".mkv")
     try:
-        r = subprocess.run(command(path, tmp), capture_output=True, text=True, timeout=TIMEOUT,
-                           env=_env(), check=False)
+        try:
+            r = subprocess.run(command(path, tmp), capture_output=True, text=True, timeout=TIMEOUT,
+                               env=_env(), check=False)
+        except OSError as e:  # nice, ionice or ffmpeg missing
+            return False, f"could not start ffmpeg: {e}"
         if r.returncode != 0:
             tail = (r.stderr or "").strip().splitlines()[-1:] or ["no output"]
             return False, f"ffmpeg failed: {tail[0][:200]}"
         problem = fixes._verify(info, tmp)
         if problem:
             return False, f"not used: {problem}"
-        fixes._swap(path, tmp, keep_original=True,
+        try:
+            changed = _identity(path) != before
+        except OSError:
+            changed = True
+        if changed:  # an app or the audit replaced it while ffmpeg ran: this result is of the old file
+            return False, "not used: the file was replaced while it was being transcoded"
+        fixes._swap(path, tmp, new_path=new_path if new_path != path else None, keep_original=True,
                     reason="transcoded: Dolby Vision profile 5 to 1080p SDR")
         return True, "transcoded to 1080p SDR (Dolby Vision tone-mapped); the original is held"
     except subprocess.TimeoutExpired:
@@ -110,7 +149,6 @@ def _rule_allows(rule_id) -> bool:
 def candidates(now=None) -> list:
     """AuditFile rows to transcode: Dolby Vision without a fallback, the rule allows it,
     and the release fix found nothing playable (waiting; Medusa: searching for a week)."""
-    from datetime import datetime, timedelta, timezone
     from mediadecay.db import readonly_session
     from mediadecay.models import AuditFile, ReleaseFix
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
@@ -125,7 +163,7 @@ def candidates(now=None) -> list:
                 s.expunge(row)
                 out.insert(0, (row, fix.id if fix is not None else None))
                 continue
-            if fix is None or not _rule_allows(row.rule_id):
+            if fix is None or not _rule_allows(row.rule_id) or _failed_recently(row, now):
                 continue
             stuck = fix.state == "waiting" or (
                 fix.state == "searching" and fix.updated_at
@@ -134,6 +172,15 @@ def candidates(now=None) -> list:
                 s.expunge(row)
                 out.append((row, fix.id))
     return out
+
+
+def _failed_recently(row, now) -> bool:
+    """A transcode of this file failed in the last RETRY_DAYS (kept with its playback finding)."""
+    try:
+        at = json.loads(row.playback or "{}").get("transcode_failed_at")
+        return bool(at) and now - datetime.fromisoformat(at) < timedelta(days=RETRY_DAYS)
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def requested(row) -> bool:
@@ -152,8 +199,6 @@ def _lock_path() -> str:
 def run_one(dry_run=False) -> str | None:
     """Transcode the first candidate (one a run; another run already going: nothing)."""
     import fcntl
-    from mediadecay.db import session_scope
-    from mediadecay.models import ActionLog, AuditFile, ReleaseFix
     lock = open(_lock_path(), "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -164,30 +209,45 @@ def run_one(dry_run=False) -> str | None:
         todo = candidates()
         if not todo:
             return None
-        row, fix_id = todo[0]
-        log.info(f"Transcoding {row.file_path} (Dolby Vision profile 5, no playable release)")
-        done, what = dovi_to_sdr(row.file_path, dry_run=dry_run)
-        if dry_run:
-            return f"{row.title}: {what}"
-        with session_scope() as s:
-            s.add(ActionLog(media_title=row.title, action_taken="audit_transcode",
-                            details=json.dumps({"file": row.file_path, "done": done, "what": what})))
-            fix = s.get(ReleaseFix, fix_id) if fix_id else None
-            if fix is not None and done and fix.state != "done":
-                fix.state, fix.note = "done", what
-            rec = s.query(AuditFile).filter(AuditFile.part_id == row.part_id).one_or_none()
-            if rec is not None:
-                rec.pending = None
-                if done:
-                    rec.playback = None  # checked again by the next audit
-                else:
-                    rec.note = f"transcoding: {what}"
-        if done:
-            _tell_apps(row)
-        return f"{row.title}: {what}"
+        result = None
+        for row, fix_id in todo[:MAX_TRIES_A_RUN]:
+            started = time.monotonic()
+            result, done = _transcode_one(row, fix_id, dry_run)
+            if dry_run or done or time.monotonic() - started > QUICK_FAIL_SECONDS:
+                break  # one transcode a night; a slow failure used the night
+        return result
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+
+
+def _transcode_one(row, fix_id, dry_run) -> tuple[str, bool]:
+    """Transcode one candidate and record what came of it: (what to report, done)."""
+    from mediadecay.db import session_scope
+    from mediadecay.models import ActionLog, AuditFile, ReleaseFix
+    log.info(f"Transcoding {row.file_path} (Dolby Vision profile 5, no playable release)")
+    done, what = dovi_to_sdr(row.file_path, dry_run=dry_run)
+    if dry_run:
+        return f"{row.title}: {what}", False
+    with session_scope() as s:
+        s.add(ActionLog(media_title=row.title, action_taken="audit_transcode",
+                        details=json.dumps({"file": row.file_path, "done": done, "what": what})))
+        fix = s.get(ReleaseFix, fix_id) if fix_id else None
+        if fix is not None and done and fix.state != "done":
+            fix.state, fix.note = "done", what
+        rec = s.query(AuditFile).filter(AuditFile.part_id == row.part_id).one_or_none()
+        if rec is not None:
+            rec.pending = None
+            if done:
+                rec.playback = None  # checked again by the next audit
+            else:
+                rec.note = f"transcoding: {what}"
+                kept = json.loads(rec.playback or "{}")
+                kept["transcode_failed_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+                rec.playback = json.dumps(kept, sort_keys=True)  # not tried again for RETRY_DAYS
+    if done:
+        _tell_apps(row)
+    return f"{row.title}: {what}", done
 
 
 def _tell_apps(row):

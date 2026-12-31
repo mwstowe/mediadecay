@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 # wait of exactly N days set at 03:00:30 would miss the run N nights later.
 RETRY_AFTER = timedelta(days=6, hours=20)    # nothing found: look again
 GRAB_PATIENCE = timedelta(days=2, hours=20)  # grabbed but not imported: search again
+MAX_ATTEMPTS = 12                               # grabbed and searched this often with nothing imported: give up
 ERROR_RETRY = timedelta(hours=20)            # an error: the next night
 PROFILE_PREFIX = "MediaDecay: block "
 TAG_PREFIX = "md-block-"
@@ -373,6 +374,9 @@ def _step_arr(fix, now, budget):
         if _replaced(app, fix, eps):
             _note(fix.id, "done", "replaced")
             return 0
+        if fix.attempts >= MAX_ATTEMPTS:
+            _note(fix.id, "error", f"gave up: the grabbed release hasn't imported after {fix.attempts} tries")
+            return 0
         if fix.updated_at and now - fix.updated_at > GRAB_PATIENCE and budget > 0:
             arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
             _note(fix.id, note="grabbed release not imported; searched again",
@@ -409,7 +413,12 @@ def _step_arr(fix, now, budget):
         return 1
     still_there = any(str(f["id"]) == fix.file_id for f in arr.files(app, int(fix.title_id)))
     if not still_there:
-        _note(fix.id, "done", "the file was already replaced")
+        if _replaced(app, fix, eps):
+            _note(fix.id, "done", "the file was already replaced")
+        else:  # gone, and nothing in its place: have the app look for it
+            arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
+            _note(fix.id, "grabbed", "the old file was gone and nothing replaced it; asked the app to search",
+                  attempts=fix.attempts + 1)
         return 1
     busy = arr.queued_for(app, int(fix.title_id), eps)
     if busy:  # a download is already under way (another run, or grabbed by hand)
@@ -421,8 +430,14 @@ def _step_arr(fix, now, budget):
         arr.grab(app, choice["guid"], choice["indexerId"])
         note = "grabbed"
     except requests.Timeout:
-        # The app may well have sent it all the same: look before doing anything else.
-        busy = arr.queued_for(app, int(fix.title_id), eps)
+        # The app may well have sent it all the same: look before doing anything else. If
+        # the queue can't be read either (the app is that slow), leave it grabbed: the next
+        # run looks, and searches if nothing arrived.
+        try:
+            busy = arr.queued_for(app, int(fix.title_id), eps)
+        except Exception as e:
+            log.info(f"Release fix: queue of {app} not read after a grab timeout: {e}")
+            busy = None
         note = "grabbed (the app was slow to answer)" if busy else "grab timed out; the next run looks again"
     except Exception as e:  # the old file is gone: let the app find something itself
         arr.search_command(app, eps if app == "sonarr" else [int(fix.title_id)])
@@ -712,6 +727,14 @@ def auto_fix() -> list[tuple]:
 
 # --- discarding a file nobody needs (a broken clip) ---
 
+def _unchanged(audit_file) -> None:
+    """Raise unless the file at the audited path is still the audited file (a size check:
+    the row can be hours old, and an app may have replaced the file since)."""
+    path = audit_file.file_path
+    if path and os.path.exists(path) and audit_file.size and os.path.getsize(path) != audit_file.size:
+        raise RuntimeError(f"{os.path.basename(path)} has changed since the audit; run the audit again first")
+
+
 def discard(audit_file, refetch: bool = False) -> str:
     """Delete one file through its managing app and stop the app fetching it again
     (Sonarr: unmonitor the episode; Radarr: unmonitor the movie; Medusa: delete the
@@ -737,6 +760,7 @@ def discard(audit_file, refetch: bool = False) -> str:
                                                       "monitored": False})
         done = "file deleted in Radarr, movie unmonitored"
     elif app == "medusa":
+        _unchanged(audit_file)
         if audit_file.file_path and os.path.exists(audit_file.file_path):
             os.remove(audit_file.file_path)
         try:  # as engine.execute_deletions: refresh first, then Ignored (a refresh resets it)
@@ -780,6 +804,7 @@ def _delete_and_search(audit_file, app, eps) -> str:
         arr.search_command(app, [title_id])
         return "file deleted in Radarr; the movie is searched for again"
     if app == "medusa":
+        _unchanged(audit_file)
         if audit_file.file_path and os.path.exists(audit_file.file_path):
             os.remove(audit_file.file_path)
         try:  # a refresh resets the status, so it comes first

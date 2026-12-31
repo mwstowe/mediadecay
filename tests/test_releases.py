@@ -409,7 +409,9 @@ def test_if_the_grab_fails_after_deleting_the_app_searches(apps, db, monkeypatch
 
 def test_a_file_already_replaced_is_not_deleted(apps, db):
     apps.releases = [R("Good")]
-    apps.sonarr_files[99] = [f for f in apps.sonarr_files[99] if f["id"] != 501]
+    apps.sonarr_files[99] = [f for f in apps.sonarr_files[99] if f["id"] != 501] + [
+        {"id": 777, "path": "/tv/MHA/1x05-new.mkv"}]  # the app imported another file for the episode
+    apps.sonarr_episodes[99] = [{"id": 9005, "episodeFileId": 777, "hasFile": True}, apps.sonarr_episodes[99][1]]
     fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
 
     releases.run_fixes()
@@ -858,3 +860,67 @@ def test_only_reads_are_retried(monkeypatch):
     arr._call("radarr", "get", "queue")
     arr._call("radarr", "post", "release", json={})
     assert seen == [("get", 2), ("post", 0)]
+
+
+# --- review: the timeout branch, a file gone with nothing in its place, and giving up ---
+
+def test_a_grab_timeout_with_an_unreadable_queue_does_not_lose_the_fix(apps, db, monkeypatch):
+    import requests
+    apps.releases = [R("My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", guid="new", idx=3)]
+    reads = []
+
+    def queued_for(app, title_id, eps):
+        reads.append(1)
+        if len(reads) > 1:
+            raise requests.ConnectionError("the app is too slow to answer")
+        return []
+    monkeypatch.setattr(arr, "queued_for", queued_for)
+    monkeypatch.setattr(arr, "grab", lambda *a: (_ for _ in ()).throw(requests.Timeout("read timed out")))
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+
+    releases.run_fixes()
+
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "grabbed" and "looks again" in fix.note, "not an error, and not closed as replaced"
+
+
+def test_a_file_that_is_gone_with_nothing_in_its_place_is_searched_for(apps, db):
+    apps.releases = [R("My.Hero.Academia.S01E05.1080p.WEB-DL-GOOD", guid="new", idx=3)]
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+    apps.sonarr_files[99] = [f for f in apps.sonarr_files[99] if f["id"] != 501]  # deleted meanwhile
+    apps.sonarr_episodes[99] = [{"id": 9005, "episodeFileId": 0, "hasFile": False}, apps.sonarr_episodes[99][1]]
+
+    releases.run_fixes()
+
+    assert any(c[0] == "search" for c in apps.calls)
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "grabbed" and "nothing replaced it" in fix.note
+
+
+def test_a_grabbed_release_that_never_imports_is_given_up_on(apps, db):
+    fid = releases.queue_fix(_audit_row(db), bad_languages=["fra"])
+    with db.session_scope() as s:
+        fix = s.get(ReleaseFix, fid)
+        fix.state, fix.attempts, fix.blocklisted = "grabbed", releases.MAX_ATTEMPTS, True
+        fix.updated_at = datetime.now() - timedelta(days=30)
+
+    releases.run_fixes()
+
+    with db.readonly_session() as s:
+        fix = s.get(ReleaseFix, fid)
+        assert fix.state == "error" and "gave up" in fix.note
+    assert not any(c[0] == "search" for c in apps.calls)
+
+
+def test_medusa_deletes_only_the_file_that_was_audited(db, tmp_path, apps):
+    f = tmp_path / "ep.mkv"
+    f.write_bytes(b"x" * 5)
+    row = _audit_row(db, source_app="medusa", source_title_id="tvdb275274", file_path=str(f), size=9,
+                     source_episodes=json.dumps(["s08e09"]))
+    with pytest.raises(RuntimeError, match="changed since the audit"):
+        releases.discard(row, refetch=True)
+    with pytest.raises(RuntimeError, match="changed since the audit"):
+        releases.discard(row)
+    assert f.exists()

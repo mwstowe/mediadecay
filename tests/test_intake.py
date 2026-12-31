@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from mediadecay import checks, intake
+from mediadecay import checks, fixes, intake
 
 
 def make(folder, files):
@@ -382,7 +382,7 @@ def _medusa_failed_setting(monkeypatch, value):
 def test_a_passing_medusa_download_is_imported_when_asked(tmp_path, minutes, clean, medusa_calls, monkeypatch):
     monkeypatch.setattr(intake, "identify", lambda n, c: None)
     from types import SimpleNamespace
-    monkeypatch.setattr(intake.fixes, "tidy", lambda v, **k: SimpleNamespace(actions=[], blocked=[]))
+    monkeypatch.setattr(intake.fixes, "tidy", lambda v, **k: SimpleNamespace(actions=[], blocked=[], path_changed=False))
     folder = make(tmp_path / "a" / "b" / "Show.S01E01", {"Show.S01E01.mkv": 1000})
 
     intake.run_intake(folder, "medusa")
@@ -473,3 +473,21 @@ def test_the_last_line_printed_is_done(tmp_path, monkeypatch, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[0] == "Checked it" and "leftovers in the background" in lines[1]
     assert lines[-1] == "Done."
+
+
+def test_a_single_file_download_that_is_remuxed_is_imported_under_its_new_name(tmp_path, minutes, clean,
+                                                                                 medusa_calls, monkeypatch):
+    monkeypatch.setattr(intake, "identify", lambda n, c: None)
+    folder = make(tmp_path / "a" / "b", {"Show.S01E01.avi": 1000})
+    avi = os.path.join(folder, "Show.S01E01.avi")
+    mkv = os.path.join(folder, "Show.S01E01.mkv")
+
+    def tidy(video, **kw):  # the remux: the .avi goes, an .mkv comes
+        os.rename(video, mkv)
+        return fixes.Tidied(path=mkv, actions=["remuxed to MKV"], path_changed=True)
+    monkeypatch.setattr(intake.fixes, "tidy", tidy)
+
+    result = intake.run_intake(avi, "medusa", import_after=True)
+
+    assert ("pp", folder, "Show.S01E01.mkv", False) in medusa_calls, "the new name, not the one that is gone"
+    assert "asked Medusa to import it" in result.actions

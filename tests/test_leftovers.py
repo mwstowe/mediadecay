@@ -13,9 +13,19 @@ from mediadecay import leftovers
 def _old(path, hours=7):
     t = time.time() - hours * 3600
     for root, dirs, files in os.walk(path) if os.path.isdir(path) else [(None, [], [])]:
-        for f in files:
+        for f in files + dirs:
             os.utime(os.path.join(root, f), (t, t))
     os.utime(path, (t, t))
+
+
+@pytest.fixture
+def import_dirs(tmp_path, monkeypatch, db):
+    """tmp_path is every app's import folder (act() only touches items inside one)."""
+    cfg = config_mod.get_config()
+    monkeypatch.setitem(cfg, "intake", {"import_dirs": {a: str(tmp_path) for a in ("sonarr", "radarr", "medusa")},
+                                        "holding_dir": str(tmp_path.parent / f"{tmp_path.name}-held")})
+    for app in ("sonarr", "radarr", "medusa"):
+        monkeypatch.setitem(cfg, app, {"url": "x", "api_key": "y"})
 
 
 def _file(path, size=1000):
@@ -90,7 +100,7 @@ def test_an_unknown_name_known_from_the_grab_history_and_already_in_the_library(
     assert lo.kind == "have" and "grabbed" in lo.detail and lo.title == "The Exiled Heavy Knight S01E25"
 
 
-def test_an_unknown_name_for_a_wanted_episode_is_imported_with_explicit_ids(tmp_path, arr_fake):
+def test_an_unknown_name_for_a_wanted_episode_is_imported_with_explicit_ids(tmp_path, arr_fake, import_dirs):
     f = _file(str(tmp_path / "[Erai-raws] jukishi - 26 [17723F3C].mkv"))
     _old(f)
     fake = arr_fake(FakeArr(
@@ -165,13 +175,14 @@ def test_medusa_cases(tmp_path, monkeypatch):
     assert found["Attack.on.Titan.Season.3.S03E15.Descent.720p-ViSTA"].kind == "have"
 
 
-def test_medusa_import_and_hold(tmp_path, monkeypatch, db):
+def test_medusa_import_and_hold(tmp_path, monkeypatch, db, import_dirs):
     from mediadecay import holding
     from mediadecay.clients import medusa
     seen = []
     monkeypatch.setattr(medusa, "post_process",
                         lambda d, r, failed=False, force=False: seen.append((d, r, failed, force)))
     f = _file(str(tmp_path / "in" / "[SubsPlease] Tokyo Revengers - 12 (1080p) [8F25696F].mkv"))
+    _old(str(tmp_path / "in"))
     leftovers.act(leftovers.Leftover("medusa", f, "import"))
     assert seen == [(str(tmp_path / "in"), os.path.basename(f), False, True)], \
         "forced: Medusa skips a name its history shows as downloaded before"
@@ -256,7 +267,7 @@ def test_intake_leftovers_only(monkeypatch, db):
 
 # --- empty folders and download debris ---
 
-def test_empty_folders_and_download_debris(tmp_path, monkeypatch):
+def test_empty_folders_and_download_debris(tmp_path, monkeypatch, import_dirs):
     empty = tmp_path / "The.Boulet.Brothers.Dragula.S07E09.1080p.WEB.h264-EDITH"
     (empty / "Sub").mkdir(parents=True)
     junk = tmp_path / "Penn.and.Teller.Fool.Us.S02E08.720p.HDTV.x264-W4F"
@@ -275,12 +286,12 @@ def test_empty_folders_and_download_debris(tmp_path, monkeypatch):
     assert not empty.exists()
 
 
-def test_an_empty_folder_that_got_a_file_is_kept(tmp_path):
+def test_an_empty_folder_that_got_a_file_is_kept(tmp_path, import_dirs):
     folder = tmp_path / "x"
     folder.mkdir()
     lo = leftovers.Leftover("medusa", str(folder), "empty")
     _file(str(folder / "a.mkv"))
-    assert leftovers.act(lo).startswith("not removed") and folder.exists()
+    assert leftovers.act(lo).startswith(("skipped", "not removed")) and folder.exists()
 
 
 def test_debris_is_found_before_asking_medusa(tmp_path, monkeypatch):
@@ -290,3 +301,97 @@ def test_debris_is_found_before_asking_medusa(tmp_path, monkeypatch):
     _medusa(monkeypatch, {}, [])
     [lo] = leftovers.scan_medusa(str(tmp_path), 6)
     assert lo.kind == "junk" and lo.app == "medusa"
+
+
+# --- what a sweep must not do ---
+
+def _setup_dirs(monkeypatch, tmp_path, **intake):
+    sonarr_dir = str(tmp_path / "sonarr")
+    os.makedirs(sonarr_dir, exist_ok=True)
+    cfg = config_mod.get_config()
+    monkeypatch.setitem(cfg, "intake", {"import_dirs": {"sonarr": sonarr_dir}, "holding_dir": str(tmp_path / "held"),
+                                        **intake})
+    monkeypatch.setitem(cfg, "sonarr", {"url": "x", "api_key": "y"})
+    return sonarr_dir
+
+
+def test_a_pack_is_not_judged_by_its_largest_file(tmp_path, arr_fake):
+    folder = str(tmp_path / "Show.S01.1080p")
+    files = [_file(f"{folder}/Show.S01E0{i}.mkv", 5000 + i) for i in (1, 2, 3)]
+    _old(folder)
+    arr_fake(FakeArr(
+        previews=[{"path": files[2], "series": {"id": 5, "title": "Show"}, "episodes": [{"id": 50}],
+                   "rejections": [{"reason": "Not an upgrade"}]}],
+        episodes={50: {"seasonNumber": 1, "episodeNumber": 3, "hasFile": True, "monitored": True}}))
+
+    [lo] = leftovers.scan_arr("sonarr", str(tmp_path), 6)
+
+    assert lo.kind == "unknown" and "3 video files" in lo.detail, "one episode having its file says nothing of the others"
+
+
+def test_a_sample_and_a_small_extra_do_not_make_a_release_a_pack(tmp_path, arr_fake):
+    folder = str(tmp_path / "Show.S01E01.1080p")
+    main = _file(f"{folder}/Show.S01E01.mkv", 100000)
+    _file(f"{folder}/Sample/sample.mkv", 90000)  # named sample, though big
+    _file(f"{folder}/Extras/trailer.mkv", 5000)  # far smaller
+    _old(folder)
+    arr_fake(FakeArr(
+        previews=[{"path": main, "series": {"id": 5, "title": "Show"}, "episodes": [{"id": 50}],
+                   "rejections": [{"reason": "Not an upgrade"}]}],
+        episodes={50: {"seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "monitored": True}}))
+
+    [lo] = leftovers.scan_arr("sonarr", str(tmp_path), 6)
+
+    assert lo.kind == "have"
+
+
+def test_with_holding_days_zero_a_leftover_is_not_deleted(tmp_path, monkeypatch, db):
+    folder = _setup_dirs(monkeypatch, tmp_path, holding_days=0)
+    f = _file(f"{folder}/Show.S01E01.mkv")
+    _old(f)
+
+    with pytest.raises(RuntimeError, match="holding_days is 0"):
+        leftovers.act(leftovers.Leftover("sonarr", f, "have", "already there"))
+
+    assert os.path.exists(f)
+
+
+def test_an_item_that_changed_since_the_check_is_not_acted_on(tmp_path, monkeypatch, db):
+    folder = _setup_dirs(monkeypatch, tmp_path)
+    fresh = _file(f"{folder}/Show.S01E02.mkv")  # touched just now
+    outside = _file(str(tmp_path / "elsewhere" / "Show.S01E03.mkv"))
+    _old(outside)
+    gone = f"{folder}/Show.S01E04.mkv"
+
+    assert leftovers.act(leftovers.Leftover("sonarr", fresh, "have", "x")) == "skipped: it was touched again since the check"
+    assert leftovers.act(leftovers.Leftover("sonarr", outside, "have", "x")) == "skipped: it isn't in an import folder"
+    assert leftovers.act(leftovers.Leftover("sonarr", gone, "have", "x")) == "skipped: it is gone"
+    assert os.path.exists(fresh) and os.path.exists(outside)
+
+
+def test_an_import_is_asked_for_once_not_every_other_night(tmp_path, monkeypatch, db):
+    folder = _setup_dirs(monkeypatch, tmp_path, leftovers={"import": "auto"})
+    path = f"{folder}/Show.S01E01.mkv"
+    asked = []
+    monkeypatch.setattr(leftovers, "scan_arr", lambda app, f, h: [leftovers.Leftover(
+        "sonarr", path, "import", "wanted", target={"x": 1})])
+    monkeypatch.setattr(leftovers, "act", lambda lo, dry_run=False: asked.append(1) or "asked Sonarr to import it")
+    for _night in range(5):
+        leftovers.run()
+    assert len(asked) == 1
+
+
+def test_import_folders_that_could_sweep_something_else_are_not_used(tmp_path, monkeypatch, db):
+    held = str(tmp_path / "held")
+    cfg = config_mod.get_config()
+    monkeypatch.setitem(cfg, "sonarr", {"url": "x", "api_key": "y"})
+    monkeypatch.setitem(cfg, "radarr", {"url": "x", "api_key": "y"})
+    monkeypatch.setitem(cfg, "medusa", {"url": "x", "api_key": "y"})
+    ok = str(tmp_path / "sonarr")
+    os.makedirs(ok)
+    monkeypatch.setitem(cfg, "intake", {"holding_dir": held, "import_dirs": {
+        "sonarr": ok, "radarr": "relative/dir", "medusa": held}})
+
+    assert leftovers.import_dirs() == {"sonarr": ok}
+    assert "overlaps the holding folder" in leftovers._bad_import_dir(held)
+    assert "root of a filesystem" in leftovers._bad_import_dir("/")

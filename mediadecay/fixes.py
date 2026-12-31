@@ -63,6 +63,7 @@ class Tidied:
     size_changed: bool = False
     blocked: list = field(default_factory=list)  # fixes that could not be done, and why
     deferred: bool = False        # a slow fix is due but its nightly allowance is used up
+    heavy_tried: bool = False     # a slow fix was attempted (it counts against the allowance, done or not)
 
     @property
     def changed(self) -> bool:
@@ -143,10 +144,27 @@ def _swap(path, tmp, new_path=None, keep_original=True, reason="") -> None:
         os.replace(tmp, target)
 
 
+class NoRoom(Exception):
+    """Not enough free space for a rewrite: tried again at the next run."""
+
+
+def _free(folder) -> int:
+    """Free bytes where `folder` is (or would be: the nearest folder that exists)."""
+    while folder and not os.path.isdir(folder):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return shutil.disk_usage(folder or ".").free
+
+
 def _room(path) -> bool:
-    """Is there room next to `path` for a rewritten copy of it?"""
+    """Is there room next to `path` for a rewritten copy of it, and in the holding folder
+    for the original it replaces?"""
     try:
-        return shutil.disk_usage(os.path.dirname(path) or ".").free > os.path.getsize(path) * 1.2 + 2 * 1024 ** 3
+        size = os.path.getsize(path)
+        return (_free(os.path.dirname(path) or ".") > size * 1.2 + 2 * 1024 ** 3
+                and _free(holding.holding_dir()) > size * 1.2 + 2 * 1024 ** 3)
     except OSError:
         return False
 
@@ -206,8 +224,7 @@ def flac_to_ac3(path, info, dry_run=False) -> str | None:
     if dry_run:
         return f"would convert {len(flac)} FLAC track(s) to AC-3"
     if not _room(path):
-        log.info(f"Not enough free space next to {path} to convert its FLAC")
-        return None
+        raise NoRoom(f"not enough free space to convert the FLAC of {os.path.basename(path)} (here and in the holding folder)")
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0", "-c", "copy",
            "-map_metadata", "0", "-map_chapters", "0"]
     for i in flac:
@@ -266,8 +283,7 @@ def _remux_to_mkv(path, info, dry_run=False, same_codecs=False) -> tuple[str, st
     if dry_run:
         return "would remux to MKV", new
     if not _room(path):
-        log.info(f"Not enough free space next to {path} to remux it")
-        return None
+        raise NoRoom(f"not enough free space to remux {os.path.basename(path)} (here and in the holding folder)")
     tmp = _temp(path, ".mkv")
     try:
         if ext in FFMPEG_EXT:  # only video, audio and subtitles: MKV can't hold ASF's data streams
@@ -278,7 +294,7 @@ def _remux_to_mkv(path, info, dry_run=False, same_codecs=False) -> tuple[str, st
             r = _run(["mkvmerge", "-o", tmp, path])
             ok = r.returncode in (0, 1)  # 1: warnings only
         if not ok or not os.path.exists(tmp):
-            log.info(f"Remux of {path} failed: {(r.stdout or r.stderr or '').strip()[-200:]}")
+            log.warning(f"Remux of {path} failed: {(r.stdout or r.stderr or '').strip()[-200:]}")
             return None
         problem = _verify(info, tmp)
         if not problem and same_codecs and info is not None:
@@ -286,7 +302,7 @@ def _remux_to_mkv(path, info, dry_run=False, same_codecs=False) -> tuple[str, st
             if _codecs(info) != _codecs(after):
                 problem = f"its codecs changed ({_codecs(info)} to {_codecs(after)})"
         if problem:
-            log.info(f"Remux of {path} not used: {problem}")
+            log.warning(f"Remux of {path} not used: {problem}")
             return None
         _swap(path, tmp, new_path=new, reason=f"remuxed from {ext} to MKV")
         return "remuxed to MKV", new
@@ -359,6 +375,8 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
             and needs_heavy(path, info)
         if heavy and not allow_heavy:
             result.deferred = True
+        elif heavy:
+            result.heavy_tried = True
         if wanted("flac_to_ac3") and not result.deferred:
             done = flac_to_ac3(path, info, dry_run)
             if done:
@@ -376,6 +394,9 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True) -> Tidied:
                 if not dry_run:
                     result.path = done[1]
                 break
+    except NoRoom as e:
+        log.warning(f"Could not tidy {path}: {e}")
+        result.deferred = True  # the next run tries again
     except Exception as e:  # a fix must never break an import or an audit
         log.warning(f"Could not tidy {path}: {e}")
         result.blocked.append(str(e))

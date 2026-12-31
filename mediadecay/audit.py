@@ -687,8 +687,8 @@ def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
             log.info(f"Audit: no source for {part.file}: {e}")
     progress.detail(f"looking at {os.path.basename(part.file)} for fixes")
     done = file_fixes.tidy(part.file, dry_run=dry_run, allow_heavy=heavy_ok)
-    if done.audio_changed:
-        report.heavy_tidied += 1
+    if done.heavy_tried:
+        report.heavy_tidied += 1  # a slow rewrite that was tried counts, whether or not it was used
     if done.actions:
         report.tidied.append((title, "; ".join(done.actions)))
         if not dry_run:
@@ -707,7 +707,19 @@ def _tidy(video, part, row, title, report, sources, dry_run, rule=None):
                 library = getattr(video, "librarySectionTitle", None)
                 if library:
                     report.scan_libraries.add(library)
+            if done.path_changed:
+                _carry_languages(row, done.path)
     return done
+
+
+def _carry_languages(row, new_path) -> None:
+    """A file was remuxed into MKV, which can carry a language tag: write the languages kept
+    for its audio tracks (set by you, or heard by the audit, for a container that couldn't
+    hold them) into the new file. The tracks keep their numbers in a remux."""
+    found, written = _load_heard(getattr(row, "audio_detected", None))
+    for key, code in found.items():
+        if code and key not in written and key.isdigit():
+            tagging.write_language(new_path, int(key), code)
 
 
 def _kept_burned(row) -> str | None:
@@ -1666,6 +1678,7 @@ def audit_parts(part_ids) -> "AuditReport":
         originals, sources = OriginalLanguages(report.errors), Sources(report.errors)
         server = plex._server()
         now = _utcnow_naive()
+        report.heavy_tidied = HEAVY_TIDY_PER_RUN  # slow rewrites (remux, FLAC) wait for the nightly run
         for part_id, row in rows.items():
             rule = rules.get(row.rule_id)
             if rule is None:

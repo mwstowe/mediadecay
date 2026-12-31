@@ -87,3 +87,108 @@ def test_a_failed_transcode_keeps_the_file_and_says_why(db, tmp_path, monkeypatc
 
     assert not done and "Vulkan device lost" in what
     assert os.path.exists(path) and not [f for f in os.listdir(tmp_path) if f.startswith(".mediadecay-")]
+
+
+# --- review: the swap, a failing file, an MP4, availability ---
+
+def _fake_ffmpeg(monkeypatch, tmp_path, during=None):
+    """transcode's ffmpeg makes the output file (and, `during`, does something to the source)."""
+    from mediadecay import fixes
+    monkeypatch.setattr(transcode, "available", lambda: True)
+    monkeypatch.setattr(fixes, "_room", lambda p: True)
+    monkeypatch.setattr(fixes, "_probe", lambda p: {"format": {"duration": "100"}, "streams": []})
+    monkeypatch.setattr(fixes, "_verify", lambda info, out: None)
+    from mediadecay import config
+    config.get_config()["intake"] = {"holding_dir": str(tmp_path / "held"), "holding_days": 7}
+
+    def run(cmd, **kw):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"sdr")
+        if during:
+            during(cmd[cmd.index("-i") + 1])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(transcode.subprocess, "run", run)
+
+
+def test_a_file_replaced_while_ffmpeg_ran_is_not_overwritten(db, tmp_path, monkeypatch):
+    path = _setup(db, tmp_path)
+
+    def replaced_by_the_app(src):
+        os.remove(src)
+        with open(src, "wb") as f:
+            f.write(b"a better release the app imported meanwhile")
+    _fake_ffmpeg(monkeypatch, tmp_path, during=replaced_by_the_app)
+
+    done, what = transcode.dovi_to_sdr(path)
+
+    assert not done and "replaced while" in what
+    assert open(path, "rb").read().startswith(b"a better release"), "the new file is untouched"
+    assert not [f for f in os.listdir(tmp_path) if f.startswith(".mediadecay-")]
+
+
+def test_an_unchanged_file_is_swapped_and_the_original_held(db, tmp_path, monkeypatch):
+    path = _setup(db, tmp_path)
+    _fake_ffmpeg(monkeypatch, tmp_path)
+
+    done, _what = transcode.dovi_to_sdr(path)
+
+    assert done and open(path, "rb").read() == b"sdr"
+    from mediadecay import holding
+    assert len(holding.entries()) == 1
+
+
+def test_an_mp4_becomes_an_mkv_not_matroska_under_an_mp4_name(db, tmp_path, monkeypatch):
+    mp4 = tmp_path / "Film (2026).mp4"
+    mp4.write_bytes(b"dovi")
+    _fake_ffmpeg(monkeypatch, tmp_path)
+
+    done, _what = transcode.dovi_to_sdr(str(mp4))
+
+    assert done and (tmp_path / "Film (2026).mkv").read_bytes() == b"sdr" and not mp4.exists()
+
+
+def test_a_failed_file_waits_and_the_next_candidate_gets_its_turn(db, tmp_path, monkeypatch):
+    first = _setup(db, tmp_path)
+    second = tmp_path / "Other (2026).mkv"
+    second.write_bytes(b"y")
+    with db.session_scope() as s:
+        rule = s.query(AuditRule).one()
+        s.add(AuditFile(part_id="8", rating_key="80", title="Other", status="ok", file_path=str(second), size=1,
+                        rule_id=rule.id, playback=json.dumps({"dovi": 5, "compat": 0}),
+                        source_app="radarr", source_title_id="13"))
+        s.add(ReleaseFix(app="radarr", title_id="13", title="Other", part_id="8", state="waiting",
+                         blocklisted=True, attempts=1))
+    monkeypatch.setattr(transcode, "_lock_path", lambda: str(tmp_path / "lock"))
+    monkeypatch.setattr(transcode, "_tell_apps", lambda row: None)
+    tried = []
+
+    def dovi_to_sdr(path, dry_run=False):
+        tried.append(os.path.basename(path))
+        return (path != first), ("transcoded" if path != first else "ffmpeg failed: Vulkan device lost")
+    monkeypatch.setattr(transcode, "dovi_to_sdr", dovi_to_sdr)
+
+    transcode.run_one()
+    assert tried == [os.path.basename(first), "Other (2026).mkv"], "the failure was quick: the next one is tried"
+
+    tried.clear()
+    with db.session_scope() as s:  # the second is done; the first failed
+        s.query(AuditFile).filter_by(part_id="8").one().playback = None
+    transcode.run_one()
+    assert tried == [], "the failed one isn't tried again for a week"
+
+    with db.session_scope() as s:
+        row = s.query(AuditFile).filter_by(part_id="7").one()
+        kept = json.loads(row.playback)
+        kept["transcode_failed_at"] = (datetime.now() - timedelta(days=8)).isoformat()
+        row.playback = json.dumps(kept)
+    transcode.run_one()
+    assert tried == [os.path.basename(first)], "a week later it gets another go"
+
+
+def test_available_remembers_a_yes_but_not_a_no(monkeypatch):
+    monkeypatch.setattr(transcode, "_available", False)
+    answers = iter([False, True, False])
+    monkeypatch.setattr(transcode, "_probe_available", lambda: next(answers))
+    assert transcode.available() is False
+    assert transcode.available() is True, "installed since"
+    assert transcode.available() is True, "and not asked again"

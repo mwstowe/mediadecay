@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 FIXED_DAYS = 14
 ACTIVE = ("queued", "waiting", "grabbed", "searching")
 PENDING_DAYS = 3  # an action on this page the audit never got back to: a decision again
+TRANSCODE_PENDING_DAYS = 30  # a transcode waits its turn (one a night), but not forever
 NOT_REMEDIES = ("ignore",)
 
 
@@ -44,20 +45,20 @@ def pending(value, now=None) -> dict | None:
     """What you did on the Audit page that the audit hasn't followed up yet
     (AuditFile.pending: {"what", "kind", "at"}), or None. A check older than
     PENDING_DAYS is dropped (the audit should have looked by then); a transcode waits
-    its turn however long that takes."""
+    its turn, up to TRANSCODE_PENDING_DAYS."""
     try:
         data = json.loads(value) if value else None
     except (ValueError, TypeError):
         return None
     if not isinstance(data, dict) or not data.get("what"):
         return None
-    if data.get("kind") != "transcode":
-        try:
-            at = datetime.fromisoformat(data.get("at") or "")
-        except ValueError:
-            at = None
-        if at is None or (now or _now()) - at > timedelta(days=PENDING_DAYS):
-            return None
+    days = TRANSCODE_PENDING_DAYS if data.get("kind") == "transcode" else PENDING_DAYS
+    try:
+        at = datetime.fromisoformat(data.get("at") or "")
+    except ValueError:
+        at = None
+    if at is None or (now or _now()) - at > timedelta(days=days):
+        return None
     return data
 
 
@@ -85,6 +86,12 @@ def _release_actions(file_item, entry=None) -> list[str]:
     if managed and (entry is None or len(entry.get("files") or [1]) == 1):
         acts += ["redownload", "discard"]  # delete and search again; delete for good
     return acts + ["ignore"]
+
+
+def _common(lists) -> list[str]:
+    """The actions in every list, in the first list's order."""
+    first = list(lists[0]) if lists else []
+    return [a for a in first if all(a in other for other in lists[1:])]
 
 
 def _progress_actions(file_item) -> list[str]:
@@ -154,9 +161,8 @@ def build(rows_by_part, wrong_entries, ignored, fixes_by_part, recent_done, now=
             decisions.append({**e, "kind": "release", "files": parts["decide"],
                               "problem": parts["decide"][0]["signals"],
                               "actions": actions, "recommended": recommended(actions),
-                              # what each file could be offered alone: the group's bar acts on every file
-                              "bulk": _release_actions(parts["decide"][0],
-                                                       {**e, "files": parts["decide"][:1]})})
+                              # what every file could be offered alone: the group's bar acts on all of them
+                              "bulk": _common([_release_actions(f, {**e, "files": [f]}) for f in parts["decide"]])})
         for f in parts["progress"]:
             fix, acted = f.get("fix"), f["acted"]
             active = fix if fix is not None and fix.state in ACTIVE else None
@@ -251,11 +257,7 @@ def grouped(cards) -> list[dict]:
         by_key[key]["cards"].append(c)
     for g in groups:
         g["parts"] = [p for c in g["cards"] for p in _card_parts(c)]
-        common = None
-        for c in g["cards"]:
-            acts = list(c.get("bulk") or c.get("actions") or [])
-            common = acts if common is None else [a for a in common if a in acts]
-        g["common"] = common or []
+        g["common"] = _common([list(c.get("bulk") or c.get("actions") or []) for c in g["cards"]])
         g["keep"] = all(_card_statuses(c) == {"second_choice"} for c in g["cards"])
     return groups
 

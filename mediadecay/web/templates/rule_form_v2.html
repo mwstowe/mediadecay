@@ -12,7 +12,7 @@
   <div style="display:flex;gap:0.5rem;align-items:center;">
     <form method="post" action="{{ url_for('immediate_delete', rating_key=request.args.get('plex_rating_key', 0)) }}" style="margin:0;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="btn btn-danger btn-sm" onclick="return confirm('Delete {{ breadcrumb.title }} NOW?')">Delete Now</button>
+      <button class="btn btn-danger btn-sm" onclick='return confirm({{ ("Delete " ~ breadcrumb.title ~ " NOW?") | tojson }})'>Delete Now</button>
     </form>
     <form method="post" action="{{ url_for('immediate_move', rating_key=request.args.get('plex_rating_key', 0)) }}" style="margin:0;display:flex;gap:0.3rem;align-items:center;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

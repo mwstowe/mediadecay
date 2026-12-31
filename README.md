@@ -214,8 +214,11 @@ library's.
   with the picture tone-mapped using the Dolby Vision metadata (ffmpeg with libplacebo
   and Vulkan; mesa's lavapipe without a GPU). Audio, subtitles, chapters and
   attachments are copied, the file keeps its name (so Sonarr and Radarr don't fetch the
-  same release again), the result is verified, the original is held, and the app and
-  Plex rescan. It is slow on a CPU, about 11 hours for a 2-hour 4K film, so one file a
+  same release again; an MP4 becomes `.mkv`, which is what the result is), the result
+  is verified, and it is swapped in only if the file is still the one the transcode
+  started from (an app may have replaced it in the hours ffmpeg ran). The original is
+  held, and the app and Plex rescan. A file that fails is not tried again for 7 days,
+  and the next candidate gets its turn. It is slow on a CPU, about 11 hours for a 2-hour 4K film, so one file a
   night, started after the nightly run, at the lowest CPU and disk priority. If you
   already know there is no other release, **Transcode** on the Audit page asks for it
   whatever the rule says (the next file transcoded, started at once if none is running).
@@ -431,7 +434,16 @@ its CRC tag and group).
 - **Download leftovers**: no video, only what a download leaves behind (par2 and
   repair files, `.srr`, `.nfo`, checksums, archives, artwork), for example a download
   that failed. Moved to the holding folder. Automatic by default.
-- **Not sure**: only listed.
+- **Not sure**: only listed. A folder with more than one real video (a season pack;
+  samples and clips under 15% of the biggest file don't count) is always "not sure": the
+  app is asked about one file at most, so its answer can't speak for the rest.
+
+Before acting, an item is looked at again: it must still be there, still inside an
+import folder, and untouched since the check (otherwise "skipped"). An import folder
+must be an absolute path that isn't a filesystem root and doesn't overlap the holding or
+staging folder; any other is ignored, with a warning in the log. With `holding_days: 0`
+nothing is held automatically (a hold would delete it), so such items stay listed. An
+import is asked for once; if the item is still there, it is listed, not asked again.
 
 Listed items have **Import** (when the app can take them) and **Hold** buttons. Nothing
 is touched while the app has the item in its queue, and a folder whose app can't be

@@ -21,6 +21,7 @@ app can't be reached is skipped entirely. Per kind, `leftovers.<kind>` is "auto"
 "list" (unknown is always listed). Settings: `intake.import_dirs` and
 `intake.leftovers` (Post-processing page).
 """
+import contextlib
 import json
 import logging
 import os
@@ -68,9 +69,35 @@ def settings() -> dict:
     return s
 
 
+def _bad_import_dir(folder) -> str | None:
+    """Why `folder` can't be an import folder (a sweep acts on what is in it), else None."""
+    from mediadecay import holding
+    if not isinstance(folder, str) or not os.path.isabs(folder):
+        return "it isn't an absolute path"
+    real = os.path.realpath(folder)
+    if real == os.sep or os.path.ismount(real):
+        return "it is the root of a filesystem"
+    intake_cfg = _config.get_config().get("intake") or {}
+    for name, other in (("holding folder", holding.holding_dir()), ("staging folder", intake_cfg.get("staging_dir"))):
+        if other:
+            other = os.path.realpath(other)
+            if real == other or real.startswith(other + os.sep) or other.startswith(real + os.sep):
+                return f"it overlaps the {name}"
+    return None
+
+
 def import_dirs() -> dict:
     dirs = ((_config.get_config().get("intake") or {}).get("import_dirs") or {})
-    return {app: dirs[app] for app in APPS if dirs.get(app) and app in _config.get_config()}
+    out = {}
+    for app in APPS:
+        if not dirs.get(app) or app not in _config.get_config():
+            continue
+        why = _bad_import_dir(dirs[app])
+        if why:
+            log.warning(f"Import leftovers: {app} import folder {dirs[app]!r} not used: {why}")
+            continue
+        out[app] = dirs[app]
+    return out
 
 
 # --- names ---
@@ -114,8 +141,31 @@ def _newest(path) -> float:
     return newest
 
 
+SMALL_CLIP = 0.15  # a video under this share of the biggest one is a sample or an extra
+
+
+def _real_videos(path) -> list[str]:
+    """The videos of an item that count: not a sample, and not a clip far smaller than the
+    biggest file (extras, trailers)."""
+    videos = _videos(path)
+    if len(videos) < 2:
+        return videos
+    biggest = max(os.path.getsize(v) for v in videos)
+    return [v for v in videos if "sample" not in os.path.basename(v).lower()
+            and os.path.getsize(v) >= SMALL_CLIP * biggest]
+
+
+def _pack(lo, videos) -> bool:
+    """More than one real video (a season pack): the app is asked about one file at most, so
+    its answer can't speak for the rest. Left for you, with nothing done to the folder."""
+    if len(videos) < 2:
+        return False
+    lo.detail = f"{len(videos)} video files (a pack): not judged by one of them; import or hold it by hand"
+    return True
+
+
 def _main_size(path) -> int:
-    sizes = [os.path.getsize(v) for v in _videos(path)]
+    sizes = [os.path.getsize(v) for v in _real_videos(path)]
     return max(sizes) if sizes else 0
 
 
@@ -161,9 +211,11 @@ def _grabs(app) -> list[dict]:
 def _judge_arr(app, path, previews, grabs) -> Leftover:
     from mediadecay.clients import arr
     lo = Leftover(app, path, size=_main_size(path))
-    videos = _videos(path)
+    videos = _real_videos(path)
     if not videos:
         lo.detail = "no video in it"
+        return lo
+    if _pack(lo, videos):
         return lo
     main = max(videos, key=os.path.getsize)
     p = previews.get(os.path.realpath(main)) or {}
@@ -300,9 +352,11 @@ _INDEXER_SLUG = {1: "tvdb", 2: "tvrage", 3: "tvmaze", 4: "tmdb"}
 def _judge_medusa(path, snatches, shows, episodes_of) -> Leftover:
     from mediadecay import intake
     lo = Leftover("medusa", path, size=_main_size(path))
-    videos = _videos(path)
+    videos = _real_videos(path)
     if not videos:
         lo.detail = "no video in it"
+        return lo
+    if _pack(lo, videos):
         return lo
     main = max(videos, key=os.path.getsize)
     names = (os.path.basename(path), os.path.basename(main))
@@ -393,14 +447,35 @@ def _hold(lo: Leftover) -> str:
     reason = {"have": "import leftover: already in the library",
               "unwanted": "import leftover: not wanted",
               "junk": "import leftover: download debris"}.get(lo.kind, "import leftover")
-    dest = holding.hold(lo.path, f"{reason} ({lo.detail})")
-    return "moved to the holding folder" if dest else "deleted (holding_days is 0)"
+    if holding.days() == 0:  # holding.hold would delete it: a leftover is only ever held
+        raise RuntimeError("holding_days is 0, so holding it would delete it; set holding_days or remove it by hand")
+    holding.hold(lo.path, f"{reason} ({lo.detail})")
+    return "moved to the holding folder"
+
+
+def _still_leftover(lo: Leftover) -> str | None:
+    """Why `lo` should not be acted on now (it has changed since the scan), else None."""
+    path = os.path.realpath(lo.path)
+    if not os.path.exists(path):
+        return "it is gone"
+    folders = [os.path.realpath(f) for f in import_dirs().values()]
+    if not any(path.startswith(f + os.sep) for f in folders):
+        return "it isn't in an import folder"
+    try:
+        if time.time() - _newest(path) < settings()["age_hours"] * 3600:
+            return "it was touched again since the check"
+    except OSError:
+        return "it can't be read"
+    return None
 
 
 def act(lo: Leftover, dry_run=False) -> str:
     """Do what the kind says (the page's buttons, and automatic runs)."""
     if dry_run:
         return {"import": "would import it", "empty": "would remove the empty folder"}.get(lo.kind, "would hold it")
+    changed = _still_leftover(lo)
+    if changed:
+        return f"skipped: {changed}"
     if lo.kind == "import":
         return _import_medusa(lo) if lo.app == "medusa" else _import_arr(lo)
     if lo.kind == "empty":
@@ -414,7 +489,7 @@ def _remove_empty(path) -> str:
     """Remove a folder that holds no files (only, if any, other empty folders)."""
     if any(names for _root, _dirs, names in os.walk(path)):
         return "not removed: it isn't empty any more"
-    for root, dirs, _names in sorted(os.walk(path, topdown=False), key=lambda t: -len(t[0])):
+    for root, _dirs, _names in sorted(os.walk(path, topdown=False), key=lambda t: -len(t[0])):
         os.rmdir(root)
     return "removed the empty folder"
 
@@ -426,6 +501,29 @@ def _utcnow():
 def _lock_path() -> str:
     db_path = (_config.get_config().get("database") or {}).get("path", "mediadecay.db")
     return f"{db_path}.leftovers.lock"
+
+
+@contextlib.contextmanager
+def exclusive():
+    """Hold the one-check-at-a-time lock; yields False (and holds nothing) when another
+    check, or action from the page, is running."""
+    import fcntl
+    try:
+        lock = open(_lock_path(), "a")
+    except OSError:
+        yield False
+        return
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
 
 
 def run(dry_run=False, apps=None) -> dict:
@@ -500,7 +598,7 @@ def _run(dry_run, apps, report) -> dict:
                 if row is None:
                     row = ImportLeftover(app=app, path=lo.path, first_seen=_utcnow(), attempts=0)
                     s.add(row)
-                elif row.kind == "import" and lo.kind == "import" and row.attempts:
+                elif lo.kind == "import" and row.attempts:
                     # Asked to import before and still here: the import didn't take.
                     lo.kind, lo.detail = "unknown", f"{lo.detail}; asked to import it before, and it is still here"
                 row.kind, row.detail, row.title, row.size = lo.kind, lo.detail, lo.title, lo.size
@@ -519,9 +617,11 @@ def _run(dry_run, apps, report) -> dict:
             with session_scope() as s:
                 row = s.query(ImportLeftover).filter(ImportLeftover.path == lo.path).one_or_none()
                 if row is not None:
-                    if lo.kind == "import" and not what.startswith("failed"):
+                    if what.startswith(("failed", "skipped")):
+                        pass  # still here, still listed
+                    elif lo.kind == "import":
                         row.attempts += 1
-                    elif not what.startswith("failed"):
+                    else:
                         s.delete(row)
                 s.add(ActionLog(media_title=lo.title or os.path.basename(lo.path),
                                 action_taken=f"leftover_{lo.kind}",

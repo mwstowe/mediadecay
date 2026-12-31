@@ -887,9 +887,24 @@ def create_app() -> Flask:
             flash("Choose a language from the list.", "error")
             return redirect(url_for("audit_page") + "#decisions")
         from mediadecay import audit as audit_mod
-        audit_mod.set_pending(parts, f"you set the audio to {LANGUAGES[code]}; writing it into the file")
         replace = bool(request.form.get("replace"))
-        threading.Thread(target=_set_audio_language, args=(parts, code, replace), daemon=True).start()
+        fits = "wrong_audio" if replace else "untagged"  # a wrong tag, or no tag at all
+        parts = [r.part_id for r in _audit_rows(parts) if r.status == fits]
+        if not parts:
+            flash(f"None of those files has {'wrong audio' if replace else 'untagged audio'} any more.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        from mediadecay.engine import acquire_maintenance_lock, release_maintenance_lock
+        if not acquire_maintenance_lock("Setting an audio language"):  # the nightly run may be rewriting the file
+            flash("Maintenance is running; try again when it has finished.", "error")
+            return redirect(url_for("audit_page") + "#decisions")
+        audit_mod.set_pending(parts, f"you set the audio to {LANGUAGES[code]}; writing it into the file")
+
+        def write():
+            try:
+                _set_audio_language(parts, code, replace)
+            finally:
+                release_maintenance_lock()
+        threading.Thread(target=write, daemon=True).start()
         flash(f"Writing {LANGUAGES[code]} into the audio of {len(parts)} file(s); "
               "Plex re-reads each, and the files are audited again a couple of minutes later. "
               "(An AVI can't carry a language tag: MediaDecay keeps your choice for it instead.)", "info")
@@ -939,23 +954,20 @@ def create_app() -> Flask:
 
     def _entries_for(parts):
         """The wrong-release entries (with only the files in `parts`) managed by an app."""
+        from mediadecay import releases
         out = []
-        for e in releases_mod().wrong_releases():
+        for e in releases.wrong_releases():
             files = [f for f in e["files"] if f["part_id"] in parts]
             if files and e["app"]:
                 out.append({**e, "files": files})
         return out
-
-    def releases_mod():
-        from mediadecay import releases
-        return releases
 
     @app.route("/audit/releases/fix-all", methods=["POST"])
     @login_required
     def audit_release_fix_all():
         """Fix every file of a group of findings at once: a page listing every change
         first (stage 1), then the same steps as Fix… for each entry (stage 2)."""
-        releases = releases_mod()
+        from mediadecay import releases
         parts = set(request.form.getlist("part"))
         entries = _entries_for(parts)
         if not entries:
@@ -1000,8 +1012,9 @@ def create_app() -> Flask:
             log.warning(f"Subtitle search for {row.title}: {e}")
             return False
 
-    def _bulk_in_background(rows, what, work):
-        """Run work(row) for each row in the background; the rows show as in progress."""
+    def _bulk_in_background(rows, what, work, release_lock=False):
+        """Run work(row) for each row in the background; the rows show as in progress.
+        `release_lock`: the maintenance lock was taken for this, and is given back at the end."""
         from mediadecay import audit as audit_mod
         ids = [r.part_id for r in rows]
         audit_mod.set_pending(ids, what)
@@ -1017,6 +1030,9 @@ def create_app() -> Flask:
             if again:
                 _audit_again(again, "auditing again")
             audit_mod.clear_pending([i for i in ids if i not in again])
+            if release_lock:
+                from mediadecay.engine import release_maintenance_lock
+                release_maintenance_lock()
         threading.Thread(target=run, daemon=True).start()
 
     @app.route("/audit/files/bulk", methods=["POST"])
@@ -1047,17 +1063,25 @@ def create_app() -> Flask:
                       "deleted here.", "error")
                 return redirect(back)
             refetch = action == "redownload"
+            from mediadecay.engine import acquire_maintenance_lock
+            if not acquire_maintenance_lock("Deleting files"):  # the nightly run may be rewriting one
+                flash("Maintenance is running; try again when it has finished.", "error")
+                return redirect(back)
 
             def work(row):
                 done = releases.discard(row, refetch=refetch)
                 log.info(f"{row.title}: {done}")
                 return False
-            _bulk_in_background(rows, "deleting the file and searching again" if refetch else "deleting the file", work)
+            _bulk_in_background(rows, "deleting the file and searching again" if refetch else "deleting the file",
+                                work, release_lock=True)
             flash(f"{'Deleting and searching again for' if refetch else 'Deleting'} {len(rows)} file(s) in the "
                   "background.", "info")
             return redirect(url_for("audit_page") + "#in-progress")
         if action == "search_subtitles":
             rows = [r for r in rows if r.status == "subtitles_missing"]
+            if not rows:
+                flash("None of those files is missing subtitles any more.", "error")
+                return redirect(back)
             _bulk_in_background(rows, "searching Plex for subtitles", _search_subtitles_for)
             flash(f"Searching Plex for subtitles for {len(rows)} file(s) in the background.", "info")
             return redirect(url_for("audit_page") + "#in-progress")
@@ -2032,15 +2056,17 @@ def create_app() -> Flask:
         if not acquire_maintenance_lock("Import leftovers"):
             flash("Maintenance is running; try again when it is done.", "error")
             return redirect(url_for("postprocessing_page") + "#leftovers")
-        try:
-            report = leftovers.run()
-        except Exception as e:
-            flash(f"Could not check the import folders: {e}", "error")
-            return redirect(url_for("postprocessing_page") + "#leftovers")
-        finally:
-            release_maintenance_lock()
-        lines = leftovers.summary_lines(report)
-        flash("; ".join(x.strip() for x in lines[1:]) if lines else "Nothing left in the import folders.", "info")
+
+        def check():  # a check can take minutes (the apps are asked about every file)
+            try:
+                report = leftovers.run()
+                log.info("; ".join(x.strip() for x in leftovers.summary_lines(report)) or "Import leftovers: nothing left")
+            except Exception as e:
+                log.warning(f"Import leftovers check from the page failed: {e}")
+            finally:
+                release_maintenance_lock()
+        threading.Thread(target=check, daemon=True).start()
+        flash("Checking the import folders in the background; reload this page in a minute.", "info")
         return redirect(url_for("postprocessing_page") + "#leftovers")
 
     @app.route("/postprocessing/leftovers/<int:leftover_id>", methods=["POST"])
@@ -2065,10 +2091,17 @@ def create_app() -> Flask:
         elif lo.kind != "import":
             flash("Only an item the app can take can be imported.", "error")
             return redirect(url_for("postprocessing_page") + "#leftovers")
-        try:
-            done = leftovers.act(lo)
-        except Exception as e:
-            flash(f"{os.path.basename(row.path)}: {e}", "error")
+        with leftovers.exclusive() as got:
+            if not got:
+                flash("A check of the import folders is running; try again in a minute.", "error")
+                return redirect(url_for("postprocessing_page") + "#leftovers")
+            try:
+                done = leftovers.act(lo)
+            except Exception as e:
+                flash(f"{os.path.basename(row.path)}: {e}", "error")
+                return redirect(url_for("postprocessing_page") + "#leftovers")
+        if done.startswith("skipped"):
+            flash(f"{os.path.basename(row.path)}: {done}.", "error")
             return redirect(url_for("postprocessing_page") + "#leftovers")
         with session_scope() as s:
             r = s.get(ImportLeftover, leftover_id)

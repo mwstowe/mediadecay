@@ -10,6 +10,15 @@ from mediadecay import audit, board, transcode
 from mediadecay.models import AuditFile, AuditRule, AuditSelection, ReleaseFix
 
 
+@pytest.fixture(autouse=True)
+def _maintenance_lock_is_free():
+    """A route that took the maintenance lock for a thread the test didn't run leaves it held."""
+    from mediadecay.engine import release_maintenance_lock
+    release_maintenance_lock()
+    yield
+    release_maintenance_lock()
+
+
 @pytest.fixture
 def client(web_client, monkeypatch):
     from mediadecay.clients import plex as plex_client
@@ -341,7 +350,7 @@ def test_a_show_group_offers_every_action_for_all_its_episodes(db, client):
     decide, _ = _sections(client)
     assert "All 3:" in decide
     bar = decide.split("All 3:")[1].split("</div>")[0]
-    for label in ("Fix…", "Replace, keep group…", "Delete &amp; search again", "Delete", "Ignore"):
+    for label in (">Fix…<", ">Replace, keep group…<", ">Delete &amp; search again<", ">Delete<", ">Ignore<"):
         assert label in bar, label
     assert bar.count('name="part"') >= 3 * 5, "each button carries all three episodes"
 
@@ -466,3 +475,69 @@ def test_a_language_for_an_avi_is_kept_even_though_it_cannot_be_written(db, clie
     with db.readonly_session() as s:
         kept = json.loads(s.query(AuditFile).one().audio_detected)
     assert kept == {"tracks": {"1": "eng"}, "written": []}, "remembered, but not claimed as written"
+
+
+# --- review ---
+
+def test_a_title_with_an_apostrophe_cannot_break_a_confirmation(db, client):
+    """'Allo 'Allo! in a confirm('...') string ended the script early, and the click went through unasked."""
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="51", rating_key="51", title="'Allo 'Allo! - S01E01", status="ok", size=1,
+                        file_path="/tv/a.mkv", source_app="sonarr", source_title_id="3", source_title="'Allo 'Allo!",
+                        source_file_id="1", source_episodes=json.dumps([1]),
+                        release_name="Allo.S01E01-GRP",
+                        foreign=json.dumps({"signals": ["burned-in subtitles"], "languages": []})))
+        s.add(AuditFile(part_id="52", rating_key="52", title="'Allo 'Allo! - S01E02", status="ok", size=1,
+                        file_path="/tv/b.mkv", source_app="sonarr", source_title_id="3", source_title="'Allo 'Allo!",
+                        source_file_id="2", source_episodes=json.dumps([2]),
+                        release_name="Allo.S01E02-GRP",
+                        foreign=json.dumps({"signals": ["burned-in subtitles"], "languages": []})))
+    decide, _ = _sections(client)
+    import re
+    confirms = re.findall(r"confirm\((.*?)\)['\"]", decide)
+    assert confirms, "the page has confirmations"
+    for c in confirms:
+        assert "&#39;" not in c and "'" not in c, c  # a quote of any kind would end the string
+        assert c.startswith('"') and c.endswith('"'), "a JSON string, with quotes escaped as \\u0027"
+    assert "\\u0027Allo \\u0027Allo!" in decide
+
+
+def test_a_group_only_offers_what_every_file_in_it_offers(db):
+    from mediadecay import board
+    assert board._common([["fix", "set_audio", "redownload", "ignore"], ["fix", "redownload", "ignore"]]) == \
+        ["fix", "redownload", "ignore"]
+    assert board._common([]) == []
+
+
+def test_the_audio_language_only_applies_to_files_with_that_finding(db, client, monkeypatch):
+    import threading
+    from mediadecay.engine import release_maintenance_lock
+    started = []
+    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(1))
+    with db.session_scope() as s:
+        s.add(AuditFile(part_id="61", rating_key="61", title="Fine - S01E01", status="ok", size=1))
+    _post(client, "/audit/files/audio-language", part="61", language="eng", replace="1")
+    assert started == [], "a file without wrong audio is not retagged"
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).one().pending is None
+    release_maintenance_lock()
+
+
+def test_deleting_for_a_group_waits_for_maintenance(db, client, monkeypatch):
+    from mediadecay import releases
+    _show(db)
+    monkeypatch.setattr("mediadecay.engine.acquire_maintenance_lock", lambda kind="Maintenance": False)
+    monkeypatch.setattr(releases, "discard", lambda *a, **k: pytest.fail("deleted during maintenance"))
+    _post(client, "/audit/files/bulk", action="discard", part=["61", "62", "63"])
+    with db.readonly_session() as s:
+        assert s.query(AuditFile).filter(AuditFile.pending.isnot(None)).count() == 0
+
+
+def test_languages_kept_for_an_avi_go_into_the_mkv_made_from_it(monkeypatch):
+    from mediadecay import tagging
+    written = []
+    monkeypatch.setattr(tagging, "write_language", lambda path, i, code: written.append((path, i, code)) or True)
+    row = types.SimpleNamespace(audio_detected=json.dumps({"tracks": {"1": "eng", "2": None, "3": "fra"},
+                                                           "written": ["3"]}))
+    audit._carry_languages(row, "/tv/Show.mkv")
+    assert written == [("/tv/Show.mkv", 1, "eng")], "unknown and already written tracks are left alone"
