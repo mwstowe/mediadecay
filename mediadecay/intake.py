@@ -624,7 +624,10 @@ def main(argv=None):
     except ValueError as e:
         parser.error(str(e))
     if not args.path and not args.leftovers:
-        parser.error("a release folder or file is needed (or --leftovers)")
+        # SABnzbd 5 gives a script the job in the environment only, not as arguments
+        args.path = os.environ.get("SAB_COMPLETE_DIR") or None
+    if not args.path and not args.leftovers:
+        parser.error("a release folder or file is needed (or --leftovers, or SABnzbd's SAB_COMPLETE_DIR)")
     _drop_privileges(args.path)
     from mediadecay.db import init_db
     init_db()

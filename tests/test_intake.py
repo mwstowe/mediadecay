@@ -565,3 +565,24 @@ def test_root_hands_over_only_what_is_in_a_configured_folder(tmp_path, monkeypat
     config.get_config()["intake"] = {}
     intake._hand_over(str(inbox / "Show.S01E01"), 1, 1)
     assert chowned == [], "no folders configured: nothing is handed over"
+
+
+def test_sabnzbd_5_gives_the_folder_in_the_environment_only(tmp_path, monkeypatch, capsys):
+    """SABnzbd 5 runs a post-processing script with no arguments (SAB_COMPLETE_DIR, SAB_CAT, ...)."""
+    release = tmp_path / "American.Movie.1999.2160p-GRP"
+    release.mkdir()
+    seen = []
+    monkeypatch.setattr(intake._config, "load_config", lambda path=None: {})
+    monkeypatch.setattr("mediadecay.db.init_db", lambda: None)
+    monkeypatch.setattr(intake, "_drop_privileges", lambda path=None: seen.append(("handed", path)))
+    monkeypatch.setattr(intake, "run_intake", lambda path, category, **kw: seen.append((path, category)) or
+                        intake.Result(path=path, category=category))
+    from mediadecay import leftovers
+    monkeypatch.setattr(leftovers, "run_after_intake", lambda *a: False)
+    monkeypatch.setenv("SAB_COMPLETE_DIR", str(release))
+    monkeypatch.setenv("SAB_CAT", "radarr")
+    monkeypatch.setenv("SAB_PP_STATUS", "0")
+
+    assert intake.main([]) == 0
+
+    assert seen == [("handed", str(release)), (str(release), "radarr")]
