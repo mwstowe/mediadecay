@@ -381,6 +381,9 @@ checks are the audit's, so a file is judged the same on arrival as later:
     switched on: it is off by default, because MP4 plays well as it is (Plex in a browser
     plays MP4 directly, and repackages MKV on the fly). Lossless, refused unless the codecs
     stay the same; MP4's text subtitles become SRT, the same text in MKV's form;
+  - a download that is a single file keeps its name: the remuxes that would rename it
+    (`.avi` to `.mkv`) are left to the library audit, since the caller (rqm, SABnzbd) goes
+    on by the name it gave. In a folder the files may be renamed, as the folder is handed on;
   - an MP4 that doesn't open is rewritten to repair its header, before the checks.
   Every rewrite goes to a temporary file, is verified (reads, same length, same number
   of video, audio and subtitle tracks, decodes at the end) and only then swapped in. If
@@ -608,7 +611,8 @@ intake:                  # all optional; the defaults are shown
   holding_dir: /data/mediadecay-holding   # default: "holding" next to the database
   holding_days: 7        # 0: keep no copy of a replaced original
   download_roots: []     # run as root (rqm), the intake makes a release its user's own only
-                         # inside these folders or import_dirs; anywhere else it is left alone
+                         # inside these folders or import_dirs; anywhere else it is left alone.
+                         # rqm runs it in its partialpath: list that folder here
   import_dirs:           # import folders checked for leftovers (none by default)
     sonarr: /mnt/scratch/sonarr
     radarr: /mnt/scratch/radarr

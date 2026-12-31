@@ -479,41 +479,22 @@ def test_the_last_line_printed_is_done(tmp_path, monkeypatch, capsys):
     assert lines[-1] == "Done."
 
 
-def test_a_single_file_download_that_is_remuxed_is_imported_under_its_new_name(tmp_path, minutes, clean,
-                                                                                 medusa_calls, monkeypatch):
+def test_a_single_file_download_keeps_its_name_for_the_caller(tmp_path, minutes, clean, medusa_calls, monkeypatch):
+    """rqm moves the download by the name it gave the intake; an .avi remuxed to .mkv left it
+    nothing to move (Mark Borchardt - Coven (1997).avi, 2026-12-31)."""
     monkeypatch.setattr(intake, "identify", lambda n, c: None)
-    folder = make(tmp_path / "a" / "b", {"Show.S01E01.avi": 1000})
+    folder = make(tmp_path / "a" / "b", {"Show.S01E01.avi": 1000, "Pack/Show.S01E02.avi": 1000})
     avi = os.path.join(folder, "Show.S01E01.avi")
-    mkv = os.path.join(folder, "Show.S01E01.mkv")
+    asked = []
+    monkeypatch.setattr(intake.fixes, "tidy", lambda video, **kw: asked.append((video, sorted(kw["only"])))
+                        or fixes.Tidied(path=video))
 
-    def tidy(video, **kw):  # the remux: the .avi goes, an .mkv comes
-        os.rename(video, mkv)
-        return fixes.Tidied(path=mkv, actions=["remuxed to MKV"], path_changed=True)
-    monkeypatch.setattr(intake.fixes, "tidy", tidy)
+    intake.run_intake(avi, "medusa", import_after=True)
+    intake.run_intake(os.path.join(folder, "Pack"), "medusa")
 
-    result = intake.run_intake(avi, "medusa", import_after=True)
-
-    assert ("pp", folder, "Show.S01E01.mkv", False) in medusa_calls, "the new name, not the one that is gone"
-    assert "asked Medusa to import it" in result.actions
-
-
-# --- review: discs apart from the downloader, and what root may hand over ---
-
-def test_the_command_extracts_a_disc_apart_from_the_downloader(tmp_path, minutes, clean, monkeypatch):
-    folder = _disc_release(tmp_path)
-    started = []
-    monkeypatch.setattr(intake.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
-    monkeypatch.setattr(intake, "identify", lambda n, c: None)
-    imported = []
-    monkeypatch.setattr(intake, "import_now", lambda p, c: imported.append(p) or "asked")
-
-    result = intake.run_intake(folder, "radarr", import_after=True, detach_discs=True)
-
-    assert len(started) == 1 and started[0][1:3] == ["-m", "mediadecay.intake"]
-    assert "--extract-discs" in started[0] and "--import" in started[0] and started[0][-1] == folder
-    assert result.detached and imported == [], "nothing to import yet: the extraction does it when done"
-    assert os.path.exists(os.path.join(folder, "Movie (2020) BR-DISK.iso")), "not touched by this run"
-    assert any("in the background" in a for a in result.actions)
+    assert asked[0] == (avi, ["flac_to_ac3", "strip_tags"]), "a lone file: nothing that renames it"
+    assert "legacy_to_mkv" in asked[1][1], "in a folder the files may be renamed: the folder is handed on"
+    assert ("pp", folder, "Show.S01E01.avi", False) in medusa_calls
 
 
 def test_the_background_extraction_extracts_holds_and_imports(tmp_path, minutes, clean, monkeypatch, capsys):

@@ -489,9 +489,11 @@ def run_intake(path, category=None, dry_run=False, disc_title=None, import_after
         for video in _tidyable(path, category):
             if video in sample_paths or not os.path.exists(video):
                 continue
-            done = fixes.tidy(video, dry_run=dry_run, only={"strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv"})
-            if done.path_changed and video == path:
-                path = done.path  # a single-file download got a new name (.mkv): import that
+            # The caller (rqm, SABnzbd) goes on by the name it gave: a single-file download keeps
+            # it, so the remuxes that rename a file wait for the library audit (queued after the
+            # import). In a folder the files may be renamed: the folder is what is handed on.
+            only = set(INTAKE_FIXES) - (set(RENAMING_FIXES) if video == path else set())
+            done = fixes.tidy(video, dry_run=dry_run, only=only)
             result.actions += [f"{os.path.basename(video)}: {a}" for a in done.actions]
             result.actions += [f"{os.path.basename(video)}: could not tidy ({b})" for b in done.blocked]
     if not result.rejected:
@@ -504,6 +506,10 @@ def run_intake(path, category=None, dry_run=False, disc_title=None, import_after
     if not dry_run:
         _log(result)
     return result
+
+
+INTAKE_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv")
+RENAMING_FIXES = ("m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv")  # .avi to .mkv: a new name
 
 
 def _tidyable(path, category) -> list[str]:
