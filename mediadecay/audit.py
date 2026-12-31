@@ -663,7 +663,7 @@ def rule_fixes(rule) -> set:
     applies fixes at all (the intake has its own, intake.fixes)."""
     if rule is None or not getattr(rule, "apply_fixes", False):
         return set()
-    return {f for f in file_fixes.LIBRARY_FIXES if getattr(rule, f"fix_{f}", True)}
+    return {f for f in file_fixes.LIBRARY_FIXES if getattr(rule, f"fix_{f}", file_fixes.default_on(f))}
 
 
 def _tidied_with(row) -> set:

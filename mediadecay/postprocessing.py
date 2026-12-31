@@ -30,6 +30,8 @@ FIXES = {
     "m2ts_to_mkv": (".m2ts to MKV", "a raw Blu-ray stream is remuxed, nothing re-encoded; the original is held"),
     "legacy_to_mkv": ("AVI, MPEG, TS and WMV to MKV", "remuxed into MKV, nothing re-encoded (refused unless the codecs "
                       "stay the same); the original is held"),
+    "mp4_to_mkv": ("MP4 to MKV", "remuxed into MKV, nothing re-encoded (text subtitles become SRT); off by default, "
+                   "since MP4 plays well as it is; the original is held"),
     "repair_mp4": ("Repair MP4", "an MP4 that doesn't read is rewritten (new downloads only)"),
     "extract_discs": ("Extract discs", "an .iso, BDMV or VIDEO_TS becomes an MKV, with MakeMKV"),
 }
@@ -38,7 +40,7 @@ DEFAULTS = {
     "medusa_failed": "wanted",
     "samples": "delete",
     "checks": {name: "reject" for name in CHECKS},
-    "fixes": {name: True for name in FIXES},
+    "fixes": {name: name != "mp4_to_mkv" for name in FIXES},
     "disc_ambiguous": "hold",
     "holding_days": 7,
     "holding_dir": None,   # default: "holding" next to the database
@@ -58,7 +60,7 @@ def current(cfg: dict | None = None) -> dict:
     out["import_dirs"] = {**DEFAULTS["import_dirs"], **(raw.get("import_dirs") or {})}
     out["leftovers"] = {**DEFAULTS["leftovers"], **(raw.get("leftovers") or {})}
     out["checks"] = {**DEFAULTS["checks"], **(raw.get("checks") or {})}
-    out["fixes"] = {name: bool((raw.get("fixes") or {}).get(name, True)) for name in FIXES}
+    out["fixes"] = {name: bool((raw.get("fixes") or {}).get(name, DEFAULTS["fixes"][name])) for name in FIXES}
     return out
 
 

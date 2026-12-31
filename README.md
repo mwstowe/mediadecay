@@ -154,7 +154,7 @@ library's.
   - **A file players can't play** (Dolby Vision profile 5): replace it only, or also
     transcode it when no playable release is found (off by default).
 - **Fix these files**, and which fixes: clear title tags, FLAC to AC-3, `.m2ts` to MKV,
-  AVI/MPEG/TS/WMV to MKV, extract disc images. The rule's own switches (a new rule starts
+  AVI/MPEG/TS/WMV to MKV, MP4 to MKV (off by default), extract disc images. The rule's own switches (a new rule starts
   with the intake's from the Post-processing page, which are for new downloads only).
 - **Picture subtitles**: copy PGS tracks to SRT files never (default), when they're
   wanted, or always.
@@ -377,6 +377,10 @@ checks are the audit's, so a file is judged the same on arrival as later:
     went in. An AVI can't carry a language tag; an MKV can, so "Set" writes it into the
     file and Plex shows it. Plex is asked to scan the library once after the run, for
     files no app manages (Sonarr, Radarr and Medusa are asked to rescan their own);
+  - an MP4 (`.mp4`, `.m4v`, `.mov`) is remuxed to MKV the same way (`mp4_to_mkv`), when
+    switched on: it is off by default, because MP4 plays well as it is (Plex in a browser
+    plays MP4 directly, and repackages MKV on the fly). Lossless, refused unless the codecs
+    stay the same; MP4's text subtitles become SRT, the same text in MKV's form;
   - an MP4 that doesn't open is rewritten to repair its header, before the checks.
   Every rewrite goes to a temporary file, is verified (reads, same length, same number
   of video, audio and subtitle tracks, decodes at the end) and only then swapped in. If
@@ -596,6 +600,7 @@ intake:                  # all optional; the defaults are shown
     flac_to_ac3: true
     m2ts_to_mkv: true
     legacy_to_mkv: true  # AVI, DIVX, MPEG, TS, WMV, ASF to MKV; refused unless the codecs stay the same
+    mp4_to_mkv: false    # MP4 to MKV, lossless; off by default (MP4 plays well as it is)
     repair_mp4: true
     extract_discs: true  # disc images (.iso, BDMV, VIDEO_TS) to MKV, with MakeMKV
   staging_dir: /data/mediadecay-staging   # where a disc's MKV is made; default: "staging" next to the database
@@ -734,7 +739,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.25.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.26.0
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

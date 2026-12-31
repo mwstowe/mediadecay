@@ -196,8 +196,9 @@ def _migrate():
         # Each rule's own fix switches start as the shared ones were (intake.fixes), so nothing
         # changes for an existing rule until it is edited.
         shared = ((cfg.get("intake") or {}).get("fixes") or {})
-        for fix in ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs"):
-            _add_col("audit_rules", f"fix_{fix}", "BOOLEAN", "1" if shared.get(fix, True) else "0")
+        for fix in ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv", "extract_discs"):
+            on = shared.get(fix, fix != "mp4_to_mkv")  # MP4 to MKV is off unless asked for
+            _add_col("audit_rules", f"fix_{fix}", "BOOLEAN", "1" if on else "0")
         _add_col("audit_files", "disc_candidates", "TEXT", "NULL")
         _add_col("audit_files", "disc_choice", "INTEGER", "NULL")
         _add_col("release_fixes", "delete_anyway", "BOOLEAN", "0")

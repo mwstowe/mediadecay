@@ -274,3 +274,43 @@ def test_room_is_needed_in_the_holding_folder_too(cfg, tmp_path, monkeypatch):
     assert fixes._room(path) is False
     free[str(tmp_path / "held")] = 10 ** 12
     assert fixes._room(path) is True
+
+
+def make_mp4_with_subs(path):
+    srt = str(path) + ".srt"
+    with open(srt, "w") as f:
+        f.write("1\n00:00:00,500 --> 00:00:02,000\nHello\n\n2\n00:00:02,500 --> 00:00:03,500\nAgain\n")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x120:rate=10",
+                    "-f", "lavfi", "-i", "sine=duration=4:sample_rate=48000", "-i", srt,
+                    "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", str(path)], check=True)
+    os.remove(srt)
+    return str(path)
+
+
+def test_mp4_is_left_alone_unless_switched_on(cfg, tmp_path):
+    path = make(tmp_path / "Film.mp4")
+    assert fixes.enabled("mp4_to_mkv") is False and fixes.tidy(path).actions == [] and os.path.exists(path)
+
+
+def test_an_mp4_is_remuxed_to_mkv_and_its_text_subtitles_become_srt(cfg, tmp_path):
+    cfg["fixes"] = {"mp4_to_mkv": True}
+    path = make_mp4_with_subs(tmp_path / "Film (2020).mp4")
+
+    done = fixes.tidy(path)
+
+    new = str(tmp_path / "Film (2020).mkv")
+    assert done.actions == ["remuxed to MKV"] and done.path == new and not os.path.exists(path)
+    assert codecs(new, "video") == ["h264"] and codecs(new, "audio") == ["aac"], "nothing re-encoded"
+    assert codecs(new, "subtitle") == ["subrip"], "the same text, as SRT"
+    (held,) = holding.entries()
+    assert held["replaced_by"] == new
+
+
+def test_an_mp4_with_flac_is_converted_and_then_remuxed(cfg, tmp_path):
+    cfg["fixes"] = {"mp4_to_mkv": True}
+    path = make(tmp_path / "Film.mp4", audio="flac")
+    assert fixes.heavy_needed(path) == ["flac_to_ac3", "mp4_to_mkv"]
+    done = fixes.tidy(path)
+    new = str(tmp_path / "Film.mkv")
+    assert done.actions == ["converted 1 FLAC track(s) to AC-3", "remuxed to MKV"] and codecs(new, "audio") == ["ac3"]

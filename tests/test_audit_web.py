@@ -553,3 +553,12 @@ def test_a_rule_has_its_own_fixes_starting_from_the_intakes(db, client):
     r = _rules(db)[0]
     assert r.apply_fixes and r.fix_strip_tags and r.fix_extract_discs
     assert not r.fix_flac_to_ac3 and not r.fix_legacy_to_mkv and not r.fix_m2ts_to_mkv
+
+
+def test_mp4_to_mkv_is_off_for_a_new_rule_unless_the_intake_has_it_on(db, client):
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+    assert 'name="fix_mp4_to_mkv" >' in page and 'name="fix_legacy_to_mkv" checked' in page
+    from mediadecay import config
+    config.get_config()["intake"] = {"fixes": {"mp4_to_mkv": True}}
+    page = client.get("/audit/rules/new?scope=library").get_data(as_text=True)
+    assert 'name="fix_mp4_to_mkv" checked' in page

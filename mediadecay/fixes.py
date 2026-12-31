@@ -11,6 +11,8 @@ library, so a file is tidied the same way on arrival and later:
   ffmpeg's stream copy), so a track's language can be
   written into the file and chapters, subtitles and several audio tracks fit; refused
   unless the video and audio codecs come out exactly as they went in;
+- mp4_to_mkv: the same for MP4 (.mp4, .m4v, .mov); off unless switched on, since MP4 plays
+  well as it is (MP4's text subtitles become SRT: the same text, in MKV's form);
 - repair_mp4: rewrite an MP4 that doesn't read;
 - extract_discs: make an MKV from a disc image (discs.py).
 
@@ -32,17 +34,20 @@ from mediadecay import config as _config
 
 log = logging.getLogger(__name__)
 
-FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "repair_mp4", "extract_discs")
+FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv", "repair_mp4", "extract_discs")
+# Off unless switched on: MP4 is a container players handle well, so remuxing it is a choice.
+OFF_BY_DEFAULT = frozenset({"mp4_to_mkv"})
 # What the audit applies to the files in the library (the MP4 repair only matters on arrival).
-LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
+LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv", "extract_discs")
 # The slow ones: a whole new copy of the file (the audit queues these for rewrites.py).
-HEAVY_FIXES = ("flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv")
+HEAVY_FIXES = ("flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv")
+MP4_EXT = (".mp4", ".m4v", ".mov")
 # mkvmerge reads these; it can't read Windows Media, so ffmpeg copies the streams instead.
 MKVMERGE_EXT = (".avi", ".divx", ".mpg", ".mpeg", ".ts")
 FFMPEG_EXT = (".wmv", ".asf")
 LEGACY_EXT = MKVMERGE_EXT + FFMPEG_EXT
 # Fixes that give a file another name.
-RENAMING_EXT = LEGACY_EXT + (".m2ts",)
+RENAMING_EXT = LEGACY_EXT + (".m2ts",) + MP4_EXT
 
 
 def renames_file(path) -> bool:
@@ -58,7 +63,11 @@ def enabled(name, on=None) -> bool:
     without it, the intake's own switches (intake.fixes, the Post-processing page)."""
     if on is not None:
         return name in on
-    return bool(((_config.get_config().get("intake") or {}).get("fixes") or {}).get(name, True))
+    return bool(((_config.get_config().get("intake") or {}).get("fixes") or {}).get(name, default_on(name)))
+
+
+def default_on(name) -> bool:
+    return name not in OFF_BY_DEFAULT
 
 
 @dataclass
@@ -275,9 +284,14 @@ def flac_to_ac3(path, info, dry_run=False) -> str | None:
         _cleanup(tmp)
 
 
+# Subtitle formats that are the same text in another container's form.
+_SAME_TEXT = {"mov_text": "subrip", "tx3g": "subrip"}
+
+
 def _codecs(info) -> list:
     """(type, codec) of every video, audio and subtitle stream, sorted."""
-    return sorted((s.get("codec_type"), (s.get("codec_name") or "").lower())
+    return sorted((s.get("codec_type"), _SAME_TEXT.get((s.get("codec_name") or "").lower(),
+                                                       (s.get("codec_name") or "").lower()))
                   for s in info.get("streams", [])
                   if s.get("codec_type") in ("video", "audio", "subtitle")
                   and not (s.get("disposition") or {}).get("attached_pic"))
@@ -296,6 +310,15 @@ def legacy_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
     have the very codecs the source had, or it isn't used. Returns (what was done, the
     new path), or None."""
     if os.path.splitext(path)[1].lower() not in LEGACY_EXT:
+        return None
+    return _remux_to_mkv(path, info, dry_run, same_codecs=True)
+
+
+def mp4_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
+    """Remux an MP4 into MKV, nothing re-encoded (its text subtitles become SRT, the same
+    text); refused unless the codecs come out as they went in. Returns (what was done, the
+    new path), or None."""
+    if os.path.splitext(path)[1].lower() not in MP4_EXT:
         return None
     return _remux_to_mkv(path, info, dry_run, same_codecs=True)
 
@@ -361,12 +384,15 @@ def heavy_needed(path, info=None, on=None) -> list[str]:
         return ["m2ts_to_mkv"] if enabled("m2ts_to_mkv", on) else []
     if ext in LEGACY_EXT:
         return ["legacy_to_mkv"] if enabled("legacy_to_mkv", on) else []
+    due = []
     if ext in (".mkv", ".mp4", ".m4v") and enabled("flac_to_ac3", on):
         info = info or _probe(path) or {}
         if any((s.get("codec_name") or "").lower() == "flac" for s in info.get("streams", [])
                if s.get("codec_type") == "audio"):
-            return ["flac_to_ac3"]
-    return []
+            due.append("flac_to_ac3")
+    if ext in MP4_EXT and enabled("mp4_to_mkv", on):
+        due.append("mp4_to_mkv")
+    return due
 
 
 def needs_heavy(path, info=None, on=None) -> bool:
@@ -415,7 +441,8 @@ def tidy(path, dry_run=False, only=None, allow_heavy=True, on=None) -> Tidied:
                 result.audio_changed = True
                 if not dry_run:
                     info = _probe(path) or info
-        for name, remux in (("m2ts_to_mkv", m2ts_to_mkv), ("legacy_to_mkv", legacy_to_mkv)):
+        for name, remux in (("m2ts_to_mkv", m2ts_to_mkv), ("legacy_to_mkv", legacy_to_mkv),
+                            ("mp4_to_mkv", mp4_to_mkv)):
             if not wanted(name) or result.deferred:
                 continue
             done = remux(path, info, dry_run)

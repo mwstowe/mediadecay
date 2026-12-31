@@ -184,7 +184,7 @@ def _app_version() -> str:
 
 
 # The fixes an audit rule switches on and off (fixes.LIBRARY_FIXES).
-RULE_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
+RULE_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "mp4_to_mkv", "extract_discs")
 
 
 def create_app() -> Flask:

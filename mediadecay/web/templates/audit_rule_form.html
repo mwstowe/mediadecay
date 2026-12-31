@@ -107,6 +107,9 @@
     <label><input type="checkbox" name="fix_flac_to_ac3" {% if values.fix_flac_to_ac3 %}checked{% endif %}> FLAC audio to AC-3</label><br>
     <label><input type="checkbox" name="fix_m2ts_to_mkv" {% if values.fix_m2ts_to_mkv %}checked{% endif %}> .m2ts to MKV</label><br>
     <label><input type="checkbox" name="fix_legacy_to_mkv" {% if values.fix_legacy_to_mkv %}checked{% endif %}> AVI, MPEG, TS and WMV to MKV (lossless; refused unless the codecs stay the same)</label><br>
+    <label><input type="checkbox" name="fix_mp4_to_mkv" {% if values.fix_mp4_to_mkv %}checked{% endif %}> MP4 to MKV (lossless; text
+      subtitles become SRT; off by default: MP4 plays well as it is, and Plex in a browser plays MP4 directly but has to
+      repackage MKV on the fly)</label><br>
     <label><input type="checkbox" name="fix_extract_discs" {% if values.fix_extract_discs %}checked{% endif %}> extract disc images (MakeMKV)</label><br>
     <small style="color:#aaa;">This rule's own; new downloads have theirs on the <a href="{{ url_for('postprocessing_page') }}">Post-processing</a>
     page. A title tag is cleared as the audit goes; FLAC and the remuxes write a new copy of the file, so they are queued and

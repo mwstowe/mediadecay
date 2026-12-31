@@ -862,7 +862,8 @@ def test_no_result_waits_seven_days_before_searching_again(db, engine_mod, fake)
         row = s.query(AuditFile).one()
         assert row.status == "subtitles_missing"
         wait = row.next_search_at.replace(tzinfo=timezone.utc) - NOW
-    assert timedelta(days=6, hours=23) < wait <= timedelta(days=7, minutes=1)
+    late = datetime.now(timezone.utc) - NOW  # NOW is when the file was loaded, not when this ran
+    assert timedelta(days=6, hours=23) < wait <= timedelta(days=7, minutes=1) + late
 
 
 def test_at_most_fifty_searches_per_run(db, engine_mod, fake, monkeypatch):
@@ -1586,3 +1587,17 @@ def test_dolby_vision_profile_5_is_a_release_to_replace_without_a_group_block(db
     assert info["signals"] == ["Dolby Vision profile 5 only (no HDR10 or SDR to fall back on)"]
     assert info["only"] == "playback" and info["playback"]["dovi"] == 5
     assert rows["2"].foreign is None and json.loads(rows["2"].playback) == {}
+
+
+def test_mp4_to_mkv_is_only_due_when_the_rule_has_it_on(db, engine_mod, fake, monkeypatch):
+    from mediadecay.models import AuditRule
+    calls = _tidy_calls(monkeypatch, [])
+    fake({"Anime": [dual()]})
+    _rule(db)
+    audit.run_audit()
+    assert "mp4_to_mkv" not in calls[0][3], "off for a rule by default"
+    with db.session_scope() as s:
+        s.query(AuditRule).one().fix_mp4_to_mkv = True
+    calls.clear()
+    audit.run_audit()
+    assert [c[3] for c in calls] == [("mp4_to_mkv",)], "switched on later: only that one is due"

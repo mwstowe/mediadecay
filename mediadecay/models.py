@@ -190,6 +190,7 @@ class AuditRule(Base):
     fix_flac_to_ac3: Mapped[bool] = mapped_column(Boolean, default=True)
     fix_m2ts_to_mkv: Mapped[bool] = mapped_column(Boolean, default=True)
     fix_legacy_to_mkv: Mapped[bool] = mapped_column(Boolean, default=True)
+    fix_mp4_to_mkv: Mapped[bool] = mapped_column(Boolean, default=False)
     fix_extract_discs: Mapped[bool] = mapped_column(Boolean, default=True)
     # Report a file whose best audio is not the rule's 1st choice (only a later one is there).
     report_second_choice: Mapped[bool] = mapped_column(Boolean, default=False)
