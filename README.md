@@ -734,7 +734,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.25.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.25.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.
@@ -870,6 +870,11 @@ A title's page in Browse, and the removal rule form opened for it, have **Delete
 ### Pending Rules
 
 Rules can be created for media that hasn't arrived in Plex yet (e.g., a movie requested in Ombi but not yet available). These "pending rules" store a TVDB/IMDB/TMDB ID and automatically activate when the media appears in Plex during a maintenance run.
+
+A show rule whose show is emptied (every episode removed, so Plex drops the show) waits the same way when the show is
+coming back: its app still has it, and it hasn't ended or the rule never removes it from the app. Plex gives the show a
+new item when the next episode arrives, and the rule attaches to that, with its triggers and settings. An ended show the
+rule removes from its app is removed as before.
 
 ### Automatic Cleanup
 

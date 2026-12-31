@@ -303,7 +303,14 @@ def run_maintenance_cycle(dry_run: bool, scan_orphans: bool = False,
     sync_managed_media()
 
     progress.step(f"3/{total} activating pending rules")
-    # 3. Activate pending rules whose media has arrived in Plex.
+    # 3. A show rule whose show Plex no longer has (all its episodes were removed) but
+    # which is still to come back waits for it; then rules whose media has arrived are
+    # activated (a show back in Plex has a new ratingKey).
+    if not dry_run:
+        try:
+            park_rules_of_gone_shows()
+        except Exception as e:
+            log.warning(f"Parking the rules of emptied shows failed: {e}")
     result.activated_rules = activate_pending_rules()
 
     progress.step(f"4/{total} evaluating removal rules")
@@ -513,6 +520,70 @@ def _is_show_ended(show) -> bool:
     except Exception:
         pass
     return False
+
+
+def _show_ended(manager, manager_id) -> bool | None:
+    """Has the show ended, says its app (None: can't tell)."""
+    if manager == "sonarr" and manager_id:
+        for x in sonarr.get_all_series():
+            if x["id"] == int(manager_id):
+                return bool(x.get("ended", x.get("status") == "ended"))
+    elif manager == "medusa" and manager_id:
+        for x in medusa.get_all_shows():
+            if x.get("id", {}).get("slug") == str(manager_id):
+                return (x.get("status") or "").lower() == "ended"
+    return None
+
+
+def _tvdb_of(manager, manager_id) -> int | None:
+    if manager == "sonarr" and manager_id:
+        return next((x.get("tvdbId") for x in sonarr.get_all_series() if x["id"] == int(manager_id)), None)
+    if manager == "medusa" and manager_id:
+        return next((x.get("id", {}).get("tvdb") for x in medusa.get_all_shows()
+                     if x.get("id", {}).get("slug") == str(manager_id)), None)
+    return None
+
+
+def park_rules_of_gone_shows() -> list[int]:
+    """Show rules whose show Plex no longer has, but which is coming back: their app still
+    has the show, and it either hasn't ended or the rule never removes it from the app.
+    Plex makes a new item (a new ratingKey) when the next episode arrives, so the rule is
+    made pending (no ratingKey, the show's TVDB id) and activate_pending_rules attaches it
+    again. An ended show the rule removes from its app is left to _remove_empty_shows.
+    Only a show Plex definitively doesn't have (not found) is parked. Returns the rule ids."""
+    parked = []
+    with session_scope() as session:
+        rules = session.query(Rule).filter(Rule.scope == "show", Rule.plex_rating_key.isnot(None),
+                                           Rule.enabled == True).all()  # noqa: E712
+        server = None
+        for rule in rules:
+            try:
+                server = server or plex._server()
+                server.fetchItem(int(rule.plex_rating_key))
+                continue  # still in Plex
+            except NotFound:
+                pass
+            except Exception as e:  # Plex down is not proof the show is gone
+                log.warning(f"Not parking rule #{rule.id} ({rule.media_title}): Plex couldn't be asked: {e}")
+                return parked
+            manager, manager_id = find_manager_by_rule(rule)
+            if manager not in ("sonarr", "medusa"):
+                continue  # no app to bring it back
+            if rule.remove_show_when_empty != "never" and _show_ended(manager, manager_id) is not False:
+                continue  # ended (or can't tell): _remove_empty_shows decides
+            tvdb = rule.tvdb_id or _tvdb_of(manager, manager_id)
+            if not tvdb:
+                log.warning(f"Rule #{rule.id} ({rule.media_title}): its show is gone from Plex, "
+                            "and no TVDB id is known to find it again")
+                continue
+            old = rule.plex_rating_key
+            rule.tvdb_id, rule.external_id, rule.plex_rating_key = int(tvdb), f"tvdb:{int(tvdb)}", None
+            session.add(ActionLog(media_title=rule.media_title or f"rule #{rule.id}", plex_rating_key=old,
+                                  rule_id=rule.id, action_taken="rule_waiting",
+                                  details=f"no episodes in Plex now; waiting for the next one (tvdb:{tvdb})"))
+            log.info(f"Rule #{rule.id} ({rule.media_title}) waits for its show to come back to Plex (tvdb:{tvdb})")
+            parked.append(rule.id)
+    return parked
 
 
 def activate_pending_rules() -> list[Rule]:
