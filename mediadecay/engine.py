@@ -718,12 +718,85 @@ def evaluate_item(item, rule: Rule) -> tuple[str, str, Trigger | None]:
     return "keep", "no trigger fired", None
 
 
+def _parse_air(value):
+    """An air date from Sonarr (airDateUtc) or Medusa (airDate), as an aware UTC datetime."""
+    if not value:
+        return None
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _season_episodes(show) -> dict | None:
+    """{season: [(episode number, air date or None, monitored, has a file)]} from the app
+    that manages the show (Sonarr or Medusa), or None when no app does or it can't be
+    asked. What Plex has is only what was downloaded; the app knows what is still to come."""
+    for manager, manager_id in find_managers(show):
+        if manager == "sonarr" and manager_id:
+            out = {}
+            for e in sonarr.get_episodes(int(manager_id)):
+                out.setdefault(e.get("seasonNumber"), []).append(
+                    (e.get("episodeNumber"), _parse_air(e.get("airDateUtc")), bool(e.get("monitored")),
+                     bool(e.get("hasFile"))))
+            return out
+        if manager == "medusa" and manager_id:
+            out = {}
+            for e in medusa.get_episodes(str(manager_id)):
+                status = (e.get("status") or "")
+                wanted = status in ("Wanted", "Unaired", "Snatched", "Snatched (Proper)", "Snatched (Best)")
+                air = _parse_air(e.get("airDate"))
+                if status == "Unaired" and air is None:
+                    air = datetime.max.replace(tzinfo=timezone.utc)  # announced, no date yet
+                out.setdefault(e.get("season"), []).append(
+                    (e.get("episode"), air, wanted, bool((e.get("file") or {}).get("location"))))
+            return out
+    return None
+
+
+def season_unfinished(show, snum, plex_eps, known=None) -> str | None:
+    """Why season `snum` of `show` isn't finished yet, or None: an episode the app still
+    wants that has not aired, or has aired and isn't in Plex yet. A season is only judged
+    as a whole (fully watched, old enough) once it is all there. `known`: _season_episodes'
+    result, when already asked. When the app can't be asked, the season counts as
+    unfinished: deleting a season early can't be undone."""
+    try:
+        seasons = _season_episodes(show) if known is None else known
+    except Exception as e:
+        log.warning(f"{show.title}: could not ask its app about season {snum}: {e}")
+        return "its app couldn't be asked whether the season is complete"
+    if seasons is None:
+        return None  # no app manages it: what Plex has is all there is to go by
+    have = {getattr(ep, "index", None) for ep in plex_eps}
+    now = datetime.now(timezone.utc)
+    for number, air, wanted, _has_file in sorted(seasons.get(snum, []), key=lambda t: t[0] or 0):
+        if not wanted or not number or number in have:
+            continue
+        if air is None or air > now:
+            when = f" (airs {air:%Y-%m-%d})" if air and air.year < 9999 else ""
+            return f"still airing: episode {number}{when} is to come"
+        return f"episode {number} has aired but isn't in Plex yet"
+    return None
+
+
 def _evaluate_by_season(show, rule: Rule) -> list[tuple]:
-    """Evaluate a show season-by-season."""
+    """Evaluate a show season-by-season. A season is judged only once it is complete (see
+    season_unfinished): a season still airing is kept, whatever has been watched."""
     users = [u.strip() for u in rule.watched_by.split(",")]
     seasons = {}
     for ep in show.episodes():
         seasons.setdefault(ep.parentIndex, []).append(ep)
+    known = {}
+
+    def unfinished(snum):
+        if "seasons" not in known:
+            try:
+                known["seasons"] = _season_episodes(show)
+            except Exception as e:
+                log.warning(f"{show.title}: could not ask its app which episodes are to come: {e}")
+                return "its app couldn't be asked whether the season is complete"
+        return season_unfinished(show, snum, seasons[snum], known["seasons"]) if known["seasons"] is not None else None
 
     sorted_seasons = sorted(seasons.keys(), reverse=True)
     results = []
@@ -791,6 +864,10 @@ def _evaluate_by_season(show, rule: Rule) -> list[tuple]:
                 break
 
         if best_action:
+            why = unfinished(snum)
+            if why:
+                results.append((show, "keep", f"S{snum:02d}: {why}", None))
+                continue
             for ep in eps:
                 results.append((ep, best_action, best_reason, best_trigger))
         else:
