@@ -154,7 +154,7 @@ library's.
   - **A file players can't play** (Dolby Vision profile 5): replace it only, or also
     transcode it when no playable release is found (off by default).
 - **Apply the post-processing fixes** to the rule's files (title tags, FLAC to AC-3,
-  `.m2ts` and AVI/MPEG/TS to MKV, disc images; on by default; which fixes exist is set on the
+  `.m2ts` and AVI/MPEG/TS/WMV to MKV, disc images; on by default; which fixes exist is set on the
   Post-processing page).
 - **Picture subtitles**: copy PGS tracks to SRT files never (default), when they're
   wanted, or always.
@@ -368,7 +368,7 @@ checks are the audit's, so a file is judged the same on arrival as later:
     are reduced to 5.1), and everything else in the file is copied unchanged;
   - an `.m2ts` file (a raw Blu-ray stream) is remuxed to MKV with mkvmerge, nothing
     re-encoded;
-  - an AVI, DIVX, MPEG or TS file is remuxed to MKV the same way (`legacy_to_mkv`):
+  - an AVI, DIVX, MPEG, TS, WMV or ASF file is remuxed to MKV the same way (mkvmerge, or ffmpeg's stream copy for WMV and ASF, which mkvmerge can't read) (`legacy_to_mkv`):
     lossless, so it is refused unless the video and audio codecs come out exactly as they
     went in. An AVI can't carry a language tag; an MKV can, so "Set" writes it into the
     file and Plex shows it. Plex is asked to scan the library once after the run, for
@@ -564,7 +564,7 @@ intake:                  # all optional; the defaults are shown
     strip_tags: true     # clear the title (and an MP4's comment)
     flac_to_ac3: true
     m2ts_to_mkv: true
-    legacy_to_mkv: true  # AVI, DIVX, MPEG, TS to MKV; refused unless the codecs stay the same
+    legacy_to_mkv: true  # AVI, DIVX, MPEG, TS, WMV, ASF to MKV; refused unless the codecs stay the same
     repair_mp4: true
     extract_discs: true  # disc images (.iso, BDMV, VIDEO_TS) to MKV, with MakeMKV
   staging_dir: /data/mediadecay-staging   # where a disc's MKV is made; default: "staging" next to the database

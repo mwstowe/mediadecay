@@ -7,7 +7,8 @@ library, so a file is tidied the same way on arrival and later:
   copied), because FLAC is decoded on one thread and many players struggle with it;
 - m2ts_to_mkv: remux a raw Blu-ray stream into MKV with mkvmerge (nothing is
   re-encoded);
-- legacy_to_mkv: the same for AVI, DIVX, MPEG and TS files, so a track's language can be
+- legacy_to_mkv: the same for AVI, DIVX, MPEG, TS, WMV and ASF files (WMV and ASF with
+  ffmpeg's stream copy), so a track's language can be
   written into the file and chapters, subtitles and several audio tracks fit; refused
   unless the video and audio codecs come out exactly as they went in;
 - repair_mp4: rewrite an MP4 that doesn't read;
@@ -33,7 +34,10 @@ log = logging.getLogger(__name__)
 FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "repair_mp4", "extract_discs")
 # What the audit applies to the files in the library (the MP4 repair only matters on arrival).
 LIBRARY_FIXES = ("strip_tags", "flac_to_ac3", "m2ts_to_mkv", "legacy_to_mkv", "extract_discs")
-LEGACY_EXT = (".avi", ".divx", ".mpg", ".mpeg", ".ts")
+# mkvmerge reads these; it can't read Windows Media, so ffmpeg copies the streams instead.
+MKVMERGE_EXT = (".avi", ".divx", ".mpg", ".mpeg", ".ts")
+FFMPEG_EXT = (".wmv", ".asf")
+LEGACY_EXT = MKVMERGE_EXT + FFMPEG_EXT
 # Fixes that give a file another name.
 RENAMING_EXT = LEGACY_EXT + (".m2ts",)
 
@@ -246,7 +250,7 @@ def m2ts_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
 
 
 def legacy_to_mkv(path, info, dry_run=False) -> tuple[str, str] | None:
-    """Remux an AVI, DIVX, MPEG or TS file into MKV, nothing re-encoded: the result must
+    """Remux an AVI, DIVX, MPEG, TS, WMV or ASF file into MKV, nothing re-encoded: the result must
     have the very codecs the source had, or it isn't used. Returns (what was done, the
     new path), or None."""
     if os.path.splitext(path)[1].lower() not in LEGACY_EXT:
@@ -266,8 +270,14 @@ def _remux_to_mkv(path, info, dry_run=False, same_codecs=False) -> tuple[str, st
         return None
     tmp = _temp(path, ".mkv")
     try:
-        r = _run(["mkvmerge", "-o", tmp, path])
-        if r.returncode not in (0, 1) or not os.path.exists(tmp):  # 1: warnings only
+        if ext in FFMPEG_EXT:  # only video, audio and subtitles: MKV can't hold ASF's data streams
+            r = _run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:v", "-map", "0:a?",
+                      "-map", "0:s?", "-c", "copy", "-map_metadata", "0", "-map_chapters", "0", tmp])
+            ok = r.returncode == 0
+        else:
+            r = _run(["mkvmerge", "-o", tmp, path])
+            ok = r.returncode in (0, 1)  # 1: warnings only
+        if not ok or not os.path.exists(tmp):
             log.info(f"Remux of {path} failed: {(r.stdout or r.stderr or '').strip()[-200:]}")
             return None
         problem = _verify(info, tmp)

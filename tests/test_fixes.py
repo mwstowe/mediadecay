@@ -234,3 +234,18 @@ def test_an_mpeg_ts_file_is_remuxed_too(cfg, tmp_path):
     path = make(tmp_path / "Show.ts", audio="ac3", container="mpegts")
     done = fixes.tidy(path)
     assert done.actions == ["remuxed to MKV"] and os.path.exists(str(tmp_path / "Show.mkv"))
+
+
+def test_a_wmv_is_remused_with_ffmpeg_and_keeps_its_codecs(cfg, tmp_path):
+    path = str(tmp_path / "Clip.wmv")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+                    "-f", "lavfi", "-i", "sine=duration=4:sample_rate=44100", "-c:v", "wmv2", "-c:a", "wmav2", path],
+                   check=True)
+
+    done = fixes.tidy(path)
+
+    new = str(tmp_path / "Clip.mkv")
+    assert done.actions == ["remuxed to MKV"] and done.path == new and not os.path.exists(path)
+    assert codecs(new, "video") == ["wmv2"] and codecs(new, "audio") == ["wmav2"], "nothing re-encoded"
+    (held,) = holding.entries()
+    assert held["replaced_by"] == new
