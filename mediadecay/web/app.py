@@ -1498,6 +1498,13 @@ def create_app() -> Flask:
         return render_template("preview.html", report=None, error=None, ran=False, running=False,
                                audit=None, audit_only=False, audit_lines=[], everything=False)
 
+    @app.route("/background")
+    @login_required
+    def background_page():
+        """What the background worker is doing, has queued, and will be given."""
+        from mediadecay import background
+        return render_template("background.html", s=background.status())
+
     @app.route("/preview/status")
     @login_required
     def preview_status():

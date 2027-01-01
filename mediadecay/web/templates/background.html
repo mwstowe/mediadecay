@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Background — MediaDecay{% endblock %}
+{% block content %}
+<h1>Background work</h1>
+<p style="color:#aaa;max-width:60rem;">The slow fixes (FLAC to AC-3 and the remuxes to MKV) and the Dolby Vision transcode run in
+the background, one at a time, at the lowest CPU and disk priority. The worker starts after the nightly maintenance run:
+first up to {{ s.per_run }} queued fixes, oldest first, then one transcode, if one is due.</p>
+
+{% macro ago(when) %}{% if when %}{% set mins = ((s.now - when).total_seconds() / 60) | int %}{% if mins < 60 %}{{ mins }} min{% else %}{{ (mins / 60) | round(1) }} h{% endif %}{% endif %}{% endmacro %}
+
+<h2 style="margin-top:1.5rem;">Running now</h2>
+{% if s.current %}
+<p><strong>{{ s.current.what | capitalize }}</strong>{% if s.current.title %}: {{ s.current.title }}{% endif %}
+  {% if s.current.detail %}<span style="color:#aaa;">({{ s.current.detail }})</span>{% endif %}
+  {% if s.current.since %}<span style="color:#aaa;"> · for {{ ago(s.current.since) }}</span>{% endif %}</p>
+{% else %}
+<p>Nothing. The next nightly run starts at <strong>{{ s.next_run.strftime('%Y-%m-%d %H:%M') }}</strong>
+  (in {{ (((s.next_run - s.now).total_seconds()) / 3600) | round(1) }} h); the worker follows it.</p>
+{% endif %}
+
+<h2 style="margin-top:1.5rem;">Queued ({{ s.due | length }})</h2>
+{% if s.due %}
+<p style="color:#aaa;font-size:0.9rem;">The first {{ [s.per_run, s.due | length] | min }} are done at the next run; the rest
+  wait for the nights after.</p>
+<table>
+  <tr><th></th><th>File</th><th>Fix</th><th>Queued</th><th></th></tr>
+  {% for j in s.due %}
+  <tr>
+    <td style="color:#aaa;">{{ loop.index }}</td>
+    <td style="font-size:0.85rem;">{{ j.title }}</td>
+    <td style="font-size:0.85rem;">{{ j.fixes | join(", ") }}</td>
+    <td style="font-size:0.85rem;color:#aaa;">{{ j.queued_at.strftime('%Y-%m-%d') if j.queued_at }}</td>
+    <td style="font-size:0.85rem;">{% if j.next_batch %}<span style="color:#8fd18f;">next run</span>{% else %}<span style="color:#aaa;">later</span>{% endif %}
+      {% if j.attempts %}<span style="color:#f6c270;">· tried {{ j.attempts }}×</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing queued.</p>
+{% endif %}
+
+{% if s.waiting %}
+<h3 style="margin-top:1.2rem;">Waiting to be tried again ({{ s.waiting | length }})</h3>
+<table>
+  <tr><th>File</th><th>Fix</th><th>Why</th><th>Tried again</th></tr>
+  {% for j in s.waiting %}
+  <tr>
+    <td style="font-size:0.85rem;">{{ j.title }}</td>
+    <td style="font-size:0.85rem;">{{ j.fixes | join(", ") }}</td>
+    <td style="font-size:0.85rem;color:#aaa;">{{ j.note or "" }}</td>
+    <td style="font-size:0.85rem;">{{ j.next_try_at.strftime('%Y-%m-%d') }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2 style="margin-top:1.5rem;">Transcodes due ({{ s.transcodes | length }})</h2>
+{% if s.transcodes %}
+<p style="color:#aaa;font-size:0.9rem;">One a night, after the queued fixes; about 11 hours for a 4K film.</p>
+<ol style="font-size:0.9rem;">
+  {% for t in s.transcodes %}<li>{{ t.title }}{% if t.requested %} <span style="color:#8fd18f;">(asked for on the Audit page)</span>{% endif %}{% if loop.first %} <span style="color:#8fd18f;">· next</span>{% endif %}</li>{% endfor %}
+</ol>
+{% else %}
+<p>None.</p>
+{% endif %}
+
+<h2 style="margin-top:1.5rem;">Still to be queued</h2>
+<p style="color:#aaa;font-size:0.9rem;max-width:60rem;">Files the audit hasn't looked at yet for a slow fix their rule has on.
+  It looks at up to {{ s.looked_at_per_night }} files a night and queues what they need.</p>
+{% if s.to_queue %}
+<table>
+  <tr><th>Fix</th><th>Files</th></tr>
+  {% for label, n, unknown in s.to_queue %}
+  <tr><td>{{ label }}</td><td>{% if unknown %}{{ n }} to look at <span style="color:#aaa;">(whether they have FLAC audio is found when each is read)</span>{% else %}{{ n }}{% endif %}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing left to look at.</p>
+{% endif %}
+{% endblock %}

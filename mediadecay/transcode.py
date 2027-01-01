@@ -231,7 +231,14 @@ def _transcode_one(row, fix_id, dry_run) -> tuple[str, bool]:
     from mediadecay.db import session_scope
     from mediadecay.models import ActionLog, AuditFile, ReleaseFix
     log.info(f"Transcoding {row.file_path} (Dolby Vision profile 5, no playable release)")
-    done, what = dovi_to_sdr(row.file_path, dry_run=dry_run)
+    from mediadecay import background
+    if not dry_run:
+        background.set_current("transcode", row.title, "Dolby Vision profile 5 to 1080p SDR")
+    try:
+        done, what = dovi_to_sdr(row.file_path, dry_run=dry_run)
+    finally:
+        if not dry_run:
+            background.clear_current()
     if dry_run:
         return f"{row.title}: {what}", False
     with session_scope() as s:

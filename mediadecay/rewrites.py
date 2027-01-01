@@ -82,6 +82,8 @@ def run(limit=REWRITES_PER_RUN) -> list[tuple]:
     try:
         return [_do(job) for job in due()[:limit]]
     finally:
+        from mediadecay import background
+        background.clear_current()
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
 
@@ -100,6 +102,8 @@ def _do(job) -> tuple:
         _drop(job.id)  # replaced or gone since it was queued: the audit queues the new file if needed
         return title, "dropped: the file changed since it was queued"
     log.info(f"Rewrites: {job.path}: {', '.join(sorted(wanted))}")
+    from mediadecay import background
+    background.set_current("rewrite", title, ", ".join(background.LABELS.get(f, f) for f in sorted(wanted)))
     done = fixes.tidy(job.path, only=wanted, on=wanted, allow_heavy=True)
     now = utcnow_naive()
     if done.actions:

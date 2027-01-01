@@ -743,7 +743,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.26.0
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.26.1
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.
@@ -863,6 +863,7 @@ sudo -u MEDIAUSER MEDIACLEANER_CONFIG=/etc/mediadecay/config.yaml mediadecay-mai
 | Orphans | Async scan for media in Plex not managed by any app |
 | Maintenance | Preview and live runs of the removal rules alone, the audit alone (optionally of every file), or everything, with space reporting |
 | Log | Action history |
+| Background | What the background worker is doing now (the slow fix or transcode in hand, and for how long), the queue of slow fixes (oldest first, the next run's batch marked, those waiting after a failure with why and when they are tried again), the transcodes due, what the audit has still to look at and queue, and when the next nightly run starts |
 | Post-processing | The intake's checks and fixes for new downloads (audit rules have their own fixes), the holding and staging folders, the import folders and what is done with their leftovers (the defaults; `mediadecay-intake` options override them for one run); the import leftovers found, with Import, Hold and Check now |
 | Config | Edit configuration, test connections, test email, change password (passwords masked) |
 

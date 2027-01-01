@@ -2,6 +2,8 @@
 {% block title %}Maintenance — MediaDecay{% endblock %}
 {% block content %}
 <h1>Maintenance</h1>
+<p style="color:#aaa;font-size:0.9rem;">The slow fixes and transcodes run in the background after the nightly run: see
+<a href="{{ url_for('background_page') }}">Background</a> for what is running, queued and still to be queued.</p>
 
 {% macro buttons(show_live=true) %}
 <h3 style="margin-top:0;">Removal rules only</h3>
