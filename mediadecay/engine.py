@@ -586,7 +586,16 @@ def park_rules_of_gone_shows() -> list[int]:
     return parked
 
 
-def activate_pending_rules() -> list[Rule]:
+def _rule_note(rule):
+    """What the report says about a rule, taken while its session is open: the Rule itself
+    can't be read once the session has closed (2027-01-01: the nightly run failed on that
+    when two waiting rules were activated, and no email went out)."""
+    from types import SimpleNamespace
+    return SimpleNamespace(id=rule.id, media_title=rule.media_title, external_id=rule.external_id,
+                           plex_rating_key=rule.plex_rating_key)
+
+
+def activate_pending_rules() -> list:
     """Activate pending rules whose media has appeared in Plex.
 
     A pending rule has plex_rating_key=NULL and external_id set.
@@ -627,7 +636,7 @@ def activate_pending_rules() -> list[Rule]:
                 rating_key = guid_to_key.get(guid_key)
                 if rating_key:
                     rule.plex_rating_key = rating_key
-                    activated.append(rule)
+                    activated.append(_rule_note(rule))
                     log.info(f"Activated pending rule '{rule.media_title}' (id={rule.id}): "
                              f"{ext_id} → ratingKey {rating_key}")
 
@@ -1538,7 +1547,7 @@ def cleanup_orphaned_rules():
                 continue
 
             if not found_in_manager:
-                orphaned.append(rule)
+                orphaned.append(_rule_note(rule))
                 log.info(f"Orphaned rule detected: #{rule.id} ({rule.media_title}) — target no longer exists")
                 session.add(ActionLog(
                     media_title=rule.media_title or f"rule #{rule.id}",

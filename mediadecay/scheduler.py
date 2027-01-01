@@ -177,7 +177,14 @@ def _run_maintenance():
         if has_news:
             notify.send("MediaDecay Maintenance", summary)
     except Exception as e:
-        log.error(f"Maintenance failed: {e}")
+        log.exception(f"Maintenance failed: {e}")
+        try:  # a run that fails is the one to hear about
+            import traceback
+            notify.send("MediaDecay Maintenance FAILED",
+                        f"The maintenance run failed: {e}\n\nWhat was done before the failure is in the action "
+                        f"log; the next run is at the usual time.\n\n{traceback.format_exc()[-3000:]}")
+        except Exception as mail_error:
+            log.warning(f"Could not email the maintenance failure: {mail_error}")
         # Record failure
         if run_id:
             try:

@@ -105,3 +105,21 @@ def test_a_show_no_app_has_is_not_parked(db, world):
     world.no_cache = True
     assert engine.park_rules_of_gone_shows() == []
     assert _get(db, rid).plex_rating_key == "82342"
+
+
+def test_activated_rules_can_be_reported_after_their_session_closed(db, world, monkeypatch):
+    """2027-01-01: the report read the Rule objects after the session closed; the nightly run
+    failed (DetachedInstanceError) and no email went out."""
+    from mediadecay import scheduler
+    _rule(db)
+    engine.park_rules_of_gone_shows()
+    monkeypatch.setattr(engine.plex, "get_libraries", lambda: [("TV Shows", "show")])
+    monkeypatch.setattr(engine.plex, "get_library_items", lambda lib: [
+        SimpleNamespace(ratingKey=99001, guids=[SimpleNamespace(id="tvdb://451234")])])
+
+    activated = engine.activate_pending_rules()
+
+    outcome = SimpleNamespace(report=SimpleNamespace(results=[], removed_collections=[], errors=[]),
+                              expired_deletions=[], orphaned_rules=[], activated_rules=activated)
+    text = scheduler.format_summary(outcome, dry_run=False)[0]
+    assert "The Pitt (tvdb:451234)" in text
