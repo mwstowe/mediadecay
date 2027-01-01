@@ -3,8 +3,9 @@
 The audit does the quick fixes as it goes (a title tag), and queues the slow ones, those
 that write a whole new copy of the file: FLAC to AC-3, and a remux to MKV (.m2ts, AVI,
 MPEG, TS, WMV). After the nightly run this worker takes the queue, oldest first, one file
-at a time, at the lowest CPU and disk priority, REWRITES_PER_RUN files a night; then the
-Dolby Vision transcode gets its turn (transcode.py). One worker at a time.
+at a time, at the lowest CPU and disk priority, for up to `maintenance.background_hours`
+(BUDGET_HOURS): a fix is started only while time is left, and one that started is
+finished. Then the Dolby Vision transcode gets its turn (transcode.py). One worker at a time.
 
 Each job is done as fixes.tidy does it on arrival: a temporary copy, verified, swapped in,
 the original held. A file that changed since it was queued (replaced, deleted) is dropped
@@ -18,6 +19,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from datetime import timedelta
 
 from mediadecay import config as _config
@@ -25,7 +27,7 @@ from mediadecay.models import utcnow_naive
 
 log = logging.getLogger(__name__)
 
-REWRITES_PER_RUN = 20
+BUDGET_HOURS = 2  # default for maintenance.background_hours
 RETRY_DAYS = 7
 NO_ROOM_RETRY = timedelta(days=1)
 MAX_ATTEMPTS = 3
@@ -70,17 +72,34 @@ def queued_count() -> int:
         return s.query(RewriteJob).count()
 
 
-def run(limit=REWRITES_PER_RUN) -> list[tuple]:
-    """Do up to `limit` due jobs. Returns (title, what happened) per job looked at. Nothing
-    (an empty list) when another worker is running."""
+def budget_seconds() -> float:
+    """How long a night's run may start new fixes (maintenance.background_hours)."""
+    try:
+        hours = float((_config.get_config().get("maintenance") or {}).get("background_hours", BUDGET_HOURS))
+    except (TypeError, ValueError):
+        hours = BUDGET_HOURS
+    return max(0.0, hours) * 3600
+
+
+def run(budget=None, clock=time.monotonic) -> list[tuple]:
+    """Do due jobs, oldest first, starting each only while `budget` seconds (default:
+    budget_seconds()) are not used up; one that started is finished. Returns (title, what
+    happened) per job looked at. Nothing (an empty list) when another worker is running."""
     lock = open(_lock_path(), "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock.close()
         return []
+    budget = budget_seconds() if budget is None else budget
+    started = clock()
+    done = []
     try:
-        return [_do(job) for job in due()[:limit]]
+        for job in due():
+            if clock() - started >= budget:
+                break
+            done.append(_do(job))
+        return done
     finally:
         from mediadecay import background
         background.clear_current()
@@ -104,14 +123,16 @@ def _do(job) -> tuple:
     log.info(f"Rewrites: {job.path}: {', '.join(sorted(wanted))}")
     from mediadecay import background
     background.set_current("rewrite", title, ", ".join(background.LABELS.get(f, f) for f in sorted(wanted)))
+    began = time.monotonic()
     done = fixes.tidy(job.path, only=wanted, on=wanted, allow_heavy=True)
+    took = round(time.monotonic() - began, 1)
     now = utcnow_naive()
     if done.actions:
         _after(job, done)
         with session_scope() as s:
             s.add(ActionLog(media_title=title, plex_rating_key=job.rating_key, action_taken="audit_tidy",
                             details=json.dumps({"file": job.path, "now": done.path, "actions": done.actions,
-                                                "queued": True})))
+                                                "queued": True, "seconds": took})))
         _drop(job.id)
         return title, "; ".join(done.actions)
     with session_scope() as s:
@@ -218,14 +239,15 @@ def start_background(config_path=None) -> bool:
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Do the queued slow fixes, then a transcode")
     parser.add_argument("--config", default=None)
-    parser.add_argument("--limit", type=int, default=REWRITES_PER_RUN)
+    parser.add_argument("--hours", type=float, default=None,
+                        help="start fixes for this long (default: maintenance.background_hours, 2)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     _config.load_config(args.config)
     from mediadecay.db import init_db
     init_db()
     _lowest_priority()
-    for title, what in run(args.limit):
+    for title, what in run(None if args.hours is None else args.hours * 3600):
         print(f"{title}: {what}")
     from mediadecay import transcode
     what = transcode.run_one()

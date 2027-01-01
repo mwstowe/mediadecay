@@ -288,7 +288,7 @@ quick; a file is checked again when it changes (a different size). Per night: 10
 untagged files and 600 tagged tracks listened to, 200 files' subtitle lines counted,
 100 files' pictures read, 20 picture subtitle tracks copied to text, 50 subtitle
 searches, 2000 files looked at for fixes, 1 disc image extracted; in the background
-afterwards, 20 slow fixes and 1 file transcoded; the rest wait for the next night. Deleting an audit rule
+afterwards, slow fixes for up to 2 hours (`maintenance.background_hours`) and 1 file transcoded; the rest wait for the next night. Deleting an audit rule
 clears its findings but keeps what was measured about each file, so a rule covering
 the files later doesn't measure them again.
 
@@ -417,7 +417,9 @@ fix: a fix added in a later version, or switched on for its rule later, is due a
 Up to 2000 files a night are looked at. A title tag is cleared as the audit goes; the
 slow fixes (a FLAC conversion, a remux), which write a whole new copy of the file, are
 queued instead and done after the nightly run by a background worker: oldest first, one
-at a time, at the lowest CPU and disk priority, 20 a night, then the Dolby Vision
+at a time, at the lowest CPU and disk priority, for up to `maintenance.background_hours`
+(2 by default; a fix is started only while time is left, and one that started is
+finished), then the Dolby Vision
 transcode, if one is due. A file that changed since it was queued is dropped from the
 queue; a failure is tried again a week later, three times at most; no room waits a day.
 After a remux, Sonarr, Radarr or Medusa is asked to rescan the title (Plex scans the
@@ -639,6 +641,7 @@ you can (moving a file in is then instant).
 maintenance:
   dry_run: false
   schedule: "03:00"
+  background_hours: 2    # how long the background worker starts slow fixes after the nightly run
   log_file: /var/log/mediadecay/mediadecay.log
   remove_empty_collections: true   # delete Plex collections that have no members
   leaving_soon_banner: true                 # optional; omit to turn off

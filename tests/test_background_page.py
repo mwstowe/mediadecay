@@ -35,7 +35,8 @@ def test_the_queue_the_next_batch_and_what_is_still_to_be_queued(db, tmp_path, m
     s = background.status()
 
     assert s["current"] is None
-    assert len(s["due"]) == 22 and sum(j["next_batch"] for j in s["due"]) == rewrites.REWRITES_PER_RUN
+    # no timings yet: 60 s a fix, 2 h of budget: all 22 fit
+    assert len(s["due"]) == 22 and s["fit"] == 22 and all(j["next_batch"] for j in s["due"])
     assert s["due"][0]["title"] == "Queued 0", "oldest first"
     assert [w["title"] for w in s["waiting"]] == ["Waiting one"]
     to_queue = {label: (n, unknown) for label, n, unknown in s["to_queue"]}
@@ -62,3 +63,17 @@ def test_the_page_renders(db, web_client, tmp_path, monkeypatch):
     assert "Queued (22)" in page and "next run" in page and "Waiting one" in page
     assert "AVI/MPEG/TS/WMV to MKV" in page and "Still to be queued" in page
     assert 'href="/background"' in page
+
+
+def test_the_estimate_goes_by_how_long_recent_fixes_took(db, tmp_path, monkeypatch):
+    from mediadecay.models import ActionLog
+    _setup(db, tmp_path, monkeypatch)
+    from mediadecay import config
+    config.get_config()["maintenance"] = {"schedule": "03:00", "background_hours": 0.25}  # 900 s
+    with db.session_scope() as s:
+        for secs in (100, 100, 100, 5000):
+            s.add(ActionLog(media_title="x", action_taken="audit_tidy",
+                            details=json.dumps({"queued": True, "seconds": secs})))
+    st = background.status()
+    assert st["typical_seconds"] == 100 and st["fit"] == 10, "900 s / 100 s, and one more may start just before the end"
+    assert [j["next_batch"] for j in st["due"]].count(True) == 10

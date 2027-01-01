@@ -4,7 +4,8 @@
 <h1>Background work</h1>
 <p style="color:#aaa;max-width:60rem;">The slow fixes (FLAC to AC-3 and the remuxes to MKV) and the Dolby Vision transcode run in
 the background, one at a time, at the lowest CPU and disk priority. The worker starts after the nightly maintenance run:
-first up to {{ s.per_run }} queued fixes, oldest first, then one transcode, if one is due.</p>
+queued fixes, oldest first, for up to {{ s.budget_hours }} h (a fix that started is finished; <code>maintenance.background_hours</code>),
+then one transcode, if one is due.</p>
 
 {% macro ago(when) %}{% if when %}{% set mins = ((s.now - when).total_seconds() / 60) | int %}{% if mins < 60 %}{{ mins }} min{% else %}{{ (mins / 60) | round(1) }} h{% endif %}{% endif %}{% endmacro %}
 
@@ -20,8 +21,8 @@ first up to {{ s.per_run }} queued fixes, oldest first, then one transcode, if o
 
 <h2 style="margin-top:1.5rem;">Queued ({{ s.due | length }})</h2>
 {% if s.due %}
-<p style="color:#aaa;font-size:0.9rem;">The first {{ [s.per_run, s.due | length] | min }} are done at the next run; the rest
-  wait for the nights after.</p>
+<p style="color:#aaa;font-size:0.9rem;">About the first {{ s.fit }} fit in the next run (a fix has been taking
+  {{ s.typical_seconds | round(0) | int }} s); the rest wait for the nights after.</p>
 <table>
   <tr><th></th><th>File</th><th>Fix</th><th>Queued</th><th></th></tr>
   {% for j in s.due %}

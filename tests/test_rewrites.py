@@ -55,12 +55,13 @@ def test_queuing_twice_merges_and_the_oldest_goes_first(worker, tmp_path, monkey
     rewrites.enqueue("2", b, 10, ["legacy_to_mkv"])
     rewrites.enqueue("1", a, 10, ["strip_tags"])
     order = _tidy(monkeypatch, lambda p: Tidied(path=p, actions=["done"]))
+    ticks = iter([0, 0, 50, 50])  # the clock: start, before job 1, before job 2 (budget 30 s used up)
 
-    rewrites.run(limit=1)
+    rewrites.run(budget=30, clock=lambda: next(ticks))
 
     assert [c[0] for c in order] == [a] and order[0][1] == ["flac_to_ac3", "strip_tags"]
     with db.readonly_session() as s:
-        assert [j.part_id for j in s.query(RewriteJob)] == ["2"], "one a run with limit 1; the rest waits"
+        assert [j.part_id for j in s.query(RewriteJob)] == ["2"], "the budget was used up; the rest waits"
 
 
 def test_a_file_changed_since_it_was_queued_is_dropped_untouched(worker, tmp_path, monkeypatch, db):
@@ -169,3 +170,33 @@ def test_the_conversion_rewrites_the_tracks_title(db, tmp_path, monkeypatch):
     assert cmd[cmd.index("-metadata:s:a:0") + 1] == "title=", "the old label is cleared"
     assert "-metadata:s:a:1" not in cmd, "a track that isn't converted keeps its title"
     assert os.path.exists(path)
+
+
+def test_the_budget_starts_fixes_while_time_is_left_and_finishes_the_one_started(worker, tmp_path, monkeypatch, db):
+    for i in range(5):
+        rewrites.enqueue(str(i), _file(tmp_path, f"f{i}.avi"), 10, ["legacy_to_mkv"])
+    done = []
+    now = [0.0]
+
+    def clock():
+        return now[0]
+
+    def advance(job):  # each fix takes 40 s
+        done.append(job.part_id)
+        now[0] += 40
+        return job.part_id, "ok"
+    monkeypatch.setattr(rewrites, "_do", advance)
+
+    rewrites.run(budget=100, clock=clock)
+
+    assert done == ["0", "1", "2"], "started at 0, 40 and 80 s; the one at 120 s waits"
+
+
+def test_the_budget_comes_from_the_config(db):
+    from mediadecay import config
+    config.get_config()["maintenance"] = {"background_hours": 0.5}
+    assert rewrites.budget_seconds() == 1800
+    config.get_config()["maintenance"] = {}
+    assert rewrites.budget_seconds() == rewrites.BUDGET_HOURS * 3600
+    config.get_config()["maintenance"] = {"background_hours": "lots"}
+    assert rewrites.budget_seconds() == rewrites.BUDGET_HOURS * 3600
