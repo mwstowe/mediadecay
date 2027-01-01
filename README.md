@@ -746,7 +746,7 @@ and a service yourself.
 
 ```bash
 # 1. Install MediaDecay and its dependencies (from a release tag or a checkout)
-pip install git+https://github.com/mwstowe/mediadecay.git@v1.26.1
+pip install git+https://github.com/mwstowe/mediadecay.git@v1.26.2
 # (or, from a local checkout:  pip install .)
 # The audit's optional tools (ffmpeg, mkvtoolnix, whisper.cpp, tesseract, MakeMKV,
 # pgsrip) come from your system's packages; see Audit -> Optional tools.

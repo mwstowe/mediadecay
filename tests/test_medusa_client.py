@@ -136,3 +136,17 @@ def test_the_databases_are_found_in_a_folder_with_odd_characters(tmp_path, monke
 
     assert len(medusa.snatches()) == 4, "the snatches, not the other actions"
     assert medusa.block_release("tvdb339278", 1, 1, "[finFAGs] Pop Team Epic - 01 (1920x1080 WEB AAC) [A0176128]") == 1
+
+
+def test_the_unverified_warning_is_quiet_for_medusa_only_once_you_turned_it_off(monkeypatch):
+    import warnings
+    from urllib3.exceptions import InsecureRequestWarning
+    monkeypatch.setattr(medusa, "_insecure_warned", False)
+    monkeypatch.setattr(medusa, "get_config", lambda: {"medusa": {"url": "https://127.0.0.9:8081", "api_key": "k",
+                                                                   "verify_ssl": False}})
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("default")
+        medusa._base()
+        warnings.warn("Unverified HTTPS request is being made to host '127.0.0.9'. Adding...", InsecureRequestWarning)
+        warnings.warn("Unverified HTTPS request is being made to host 'elsewhere.example'. ...", InsecureRequestWarning)
+    assert len(seen) == 1 and "host 'elsewhere.example'" in str(seen[0].message), "other hosts still warn"

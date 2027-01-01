@@ -36,6 +36,17 @@ def _request_with_retry(method, url, retries=2, **kwargs):
     raise last_exc
 
 
+def _quiet_unverified(url):
+    """You turned verification off for Medusa (and were told so, once): urllib3's warning on
+    every request to its host says nothing more. Other hosts still warn."""
+    import re
+    import warnings
+    from urllib.parse import urlparse
+    from urllib3.exceptions import InsecureRequestWarning
+    host = urlparse(url).hostname or ""
+    warnings.filterwarnings("ignore", message=rf".*host '{re.escape(host)}'", category=InsecureRequestWarning)
+
+
 def _base() -> tuple[str, dict, bool]:
     cfg = get_config()["medusa"]
     # Verify TLS certificates by default. Operators with a self-signed Medusa
@@ -47,6 +58,7 @@ def _base() -> tuple[str, dict, bool]:
             log.warning("Medusa TLS certificate verification is DISABLED "
                         "(medusa.verify_ssl is false). Connections are vulnerable "
                         "to interception. Set verify_ssl: true once a valid cert is in place.")
+            _quiet_unverified(cfg["url"])
             _insecure_warned = True
     return cfg["url"].rstrip("/"), {"X-Api-Key": cfg["api_key"]}, verify_ssl
 
